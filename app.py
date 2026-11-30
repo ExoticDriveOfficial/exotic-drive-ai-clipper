@@ -1246,6 +1246,43 @@ else:
     st.write(
         f"Ukuran video: {size_mb:.1f} MB"
     )
+    
+    st.divider()
+
+    st.markdown("#### 🗑️ Hapus Video dari Google Drive")
+
+    st.warning(
+        "Video yang dihapus akan dihapus permanen "
+        "dari Google Drive."
+    )
+
+    confirm_delete = st.checkbox(
+        "Saya yakin ingin menghapus video yang dipilih secara permanen.",
+        key=f"confirm_delete_{selected_id}"
+    )
+
+    if st.button(
+        "🗑️ HAPUS PERMANEN VIDEO TERPILIH",
+        type="primary",
+        use_container_width=True,
+        key=f"delete_video_{selected_id}",
+        disabled=not confirm_delete
+    ):
+        try:
+            with st.spinner("Menghapus video dari Google Drive..."):
+
+                service.files().delete(
+                    fileId=selected_id
+                ).execute()
+
+            st.success("Video berhasil dihapus permanen dari Google Drive.")
+
+            st.rerun()
+
+        except Exception as error:
+            st.error(
+                "Gagal menghapus video: " + str(error)
+            )
 
 
     # =================================================
