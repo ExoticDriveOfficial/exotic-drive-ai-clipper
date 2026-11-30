@@ -1567,13 +1567,13 @@ if analysis:
             schedule_date = st.date_input(
                 "Tanggal publikasi",
                 value=datetime.now(NY_ZONE).date(),
-                key=f"schedule_date_{index}"
+               key=f"schedule_date_{destination.stem}_{index}"
             )
 
             schedule_clock = st.time_input(
                 "Jam publikasi",
                 value=time(19, 0),
-                key=f"schedule_time_{index}"
+                key=f"schedule_date_{destination.stem}_{index}"
             )
 
             scheduled_dt = datetime.combine(
