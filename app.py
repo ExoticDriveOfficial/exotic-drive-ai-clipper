@@ -1571,11 +1571,10 @@ if analysis:
             )
 
             schedule_clock = st.time_input(
-                "Jam publikasi",
-                value=time(19, 0),
-                key=f"schedule_date_{destination.stem}_{index}"
-            )
-
+    "Jam publikasi",
+    value=time(19, 0),
+    key=f"schedule_time_{destination.stem}_{index}"
+)
             scheduled_dt = datetime.combine(
                 schedule_date,
                 schedule_clock
