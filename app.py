@@ -1646,7 +1646,16 @@ if analysis:
                     "Facebook Video ID: "
                     + str(result.get("video_id", "-"))
                 )
+            elif st.session_state.get(scheduled_key):
 
+                st.success(
+                    "🗓️ REELS SUDAH DIJADWALKAN DI FACEBOOK."
+                )
+
+                st.info(
+                    "Publikasi langsung dinonaktifkan agar "
+                    "Reels tidak terkirim dua kali."
+                )
             else:
 
                 st.warning(
