@@ -1559,14 +1559,14 @@ if analysis:
             st.video(str(destination))
 
             # JADWAL PUBLIKASI FACEBOOK — NEW YORK
-            NY_ZONE = ZoneInfo("America/New_York")
+           LOCAL_ZONE = ZoneInfo("Asia/Jakarta")
 
             st.markdown("#### 🗓️ Jadwalkan Publikasi Facebook")
-            st.caption("Zona waktu: Eastern Time — New York, USA")
+         st.caption("Zona waktu: WIB – Indonesia")
 
             schedule_date = st.date_input(
                 "Tanggal publikasi",
-                value=datetime.now(NY_ZONE).date(),
+               value=datetime.now(LOCAL_ZONE).date(),
                key=f"schedule_date_{destination.stem}_{index}"
             )
 
@@ -1578,11 +1578,11 @@ if analysis:
             scheduled_dt = datetime.combine(
                 schedule_date,
                 schedule_clock
-            ).replace(tzinfo=NY_ZONE)
+       .replace(tzinfo=NY_ZONE)
 
             st.info(
                 "Jadwal: " +
-                scheduled_dt.strftime("%d-%m-%Y, %I:%M %p %Z")
+                scheduled_dt.strftime("%d-%m-%Y, %H:%M WIB")
             )
 
             scheduled_key = f"facebook_scheduled_{destination.stem}_{index}"
