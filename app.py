@@ -651,54 +651,75 @@ def probe_duration(path):
 # FREE LOCAL HIGHLIGHT ANALYSIS
 # =====================================================
 
-
 def analyze_video(video, duration, clip_seconds=20, max_results=8):
 
-    temp = Path(tempfile.mkdtemp(dir=WORK))
-
-    # Pengaturan hemat CPU
     SAMPLE_INTERVAL = 2
     FRAME_WIDTH = 160
     FRAME_HEIGHT = 90
+    FRAME_BYTES = FRAME_WIDTH * FRAME_HEIGHT
+
+    process = None
 
     try:
-
-        # Ambil satu frame setiap 2 detik.
-        # Resolusi diperkecil dan penggunaan thread dibatasi.
-        run_command([
+        command = [
             "ffmpeg",
-            "-y",
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel", "error",
             "-threads", "1",
             "-i", str(video),
             "-t", str(duration),
             "-vf",
-            f"fps=1/{SAMPLE_INTERVAL},scale={FRAME_WIDTH}:{FRAME_HEIGHT}",
-            "-q:v", "8",
+            f"fps=1/{SAMPLE_INTERVAL},"
+            f"scale={FRAME_WIDTH}:{FRAME_HEIGHT}:flags=area,"
+            "format=gray",
             "-threads", "1",
-            str(temp / "frame_%06d.jpg")
-        ])
+            "-f", "rawvideo",
+            "-pix_fmt", "gray",
+            "pipe:1"
+        ]
 
-        files = sorted(temp.glob("frame_*.jpg"))
+        process = subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            bufsize=FRAME_BYTES
+        )
 
-        if len(files) < 2:
-            raise RuntimeError(
-                "Frame video tidak dapat dibaca."
-            )
-
-        # Analisis perubahan visual
         motion_values = []
         previous = None
 
-        for index, frame in enumerate(files):
+        # Baca frame langsung dari FFmpeg.
+        # Tidak menyimpan ribuan file JPG.
+        while True:
 
-            with Image.open(frame) as source:
-                image = source.convert("L")
+            buffer = bytearray()
 
+            while len(buffer) < FRAME_BYTES:
+
+                chunk = process.stdout.read(
+                    FRAME_BYTES - len(buffer)
+                )
+
+                if not chunk:
+                    break
+
+                buffer.extend(chunk)
+
+            if len(buffer) != FRAME_BYTES:
+                break
+
+            image = Image.frombytes(
+                "L",
+                (FRAME_WIDTH, FRAME_HEIGHT),
+                bytes(buffer)
+            )
+
+            index = len(motion_values)
             timestamp = index * SAMPLE_INTERVAL
 
             if previous is None:
                 motion = 0.0
-
             else:
                 difference = ImageChops.difference(
                     previous,
@@ -716,11 +737,29 @@ def analyze_video(video, duration, clip_seconds=20, max_results=8):
                 "motion": motion
             })
 
-            previous = image.copy()
+            if previous is not None:
+                previous.close()
 
-            image.close()
+            previous = image
 
-        # Durasi klip
+        process.stdout.close()
+        return_code = process.wait()
+        process = None
+
+        if return_code != 0:
+            raise RuntimeError(
+                "FFmpeg gagal membaca video. "
+                "Periksa format dan kondisi file."
+            )
+
+        if previous is not None:
+            previous.close()
+
+        if len(motion_values) < 2:
+            raise RuntimeError(
+                "Frame video tidak dapat dibaca."
+            )
+
         length = max(
             5,
             min(
@@ -770,7 +809,6 @@ def analyze_video(video, duration, clip_seconds=20, max_results=8):
                 "end": float(end)
             })
 
-        # Urutkan berdasarkan aktivitas visual tertinggi
         candidates.sort(
             key=lambda item: item["activity"],
             reverse=True
@@ -783,7 +821,6 @@ def analyze_video(video, duration, clip_seconds=20, max_results=8):
             start_time = candidate["start"]
             end_time = candidate["end"]
 
-            # Hindari klip yang saling tumpang tindih
             if all(
                 end_time <= item["start"]
                 or start_time >= item["end"]
@@ -791,8 +828,9 @@ def analyze_video(video, duration, clip_seconds=20, max_results=8):
             ):
                 selected.append(candidate)
 
-            # Batasi jumlah hasil agar proses berikutnya lebih ringan
-            if len(selected) >= max_results:
+            if len(selected) >= max(
+                1, int(max_results)
+            ):
                 break
 
         results = []
@@ -829,10 +867,15 @@ def analyze_video(video, duration, clip_seconds=20, max_results=8):
         return results
 
     finally:
-        shutil.rmtree(
-            temp,
-            ignore_errors=True
-        )
+        if process is not None:
+
+            if process.poll() is None:
+                process.kill()
+
+            process.wait()
+
+            if process.stdout:
+                process.stdout.close()
 
 # =====================================================
 # UNIQUE CAPTIONS FOR EACH REEL
