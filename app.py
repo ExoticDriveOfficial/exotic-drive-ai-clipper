@@ -1,7 +1,5 @@
 
 import os
-from datetime import datetime, date, time
-from zoneinfo import ZoneInfo
 from datetime import datetime, date, time, timedelta
 from zoneinfo import ZoneInfo
 import json
@@ -1559,26 +1557,25 @@ if analysis:
             st.video(str(destination))
 
             # JADWAL PUBLIKASI FACEBOOK — NEW YORK
-           LOCAL_ZONE = ZoneInfo("Asia/Jakarta")
-
-            st.markdown("#### 🗓️ Jadwalkan Publikasi Facebook")
-         st.caption("Zona waktu: WIB – Indonesia")
+                    st.markdown("#### 🗓️ Jadwalkan Publikasi Facebook")
+            st.caption("Zona waktu: WIB – Indonesia")
 
             schedule_date = st.date_input(
                 "Tanggal publikasi",
-               value=datetime.now(LOCAL_ZONE).date(),
-               key=f"schedule_date_{destination.stem}_{index}"
+                value=datetime.now(LOCAL_ZONE).date(),
+                key=f"schedule_date_{destination.stem}_{index}"
             )
 
             schedule_clock = st.time_input(
-    "Jam publikasi",
-    value=time(19, 0),
-    key=f"schedule_time_{destination.stem}_{index}"
-)
+                "Jam publikasi",
+                value=time(19, 0),
+                key=f"schedule_time_{destination.stem}_{index}"
+            )
+
             scheduled_dt = datetime.combine(
                 schedule_date,
                 schedule_clock
-       .replace(tzinfo=NY_ZONE)
+            ).replace(tzinfo=LOCAL_ZONE)
 
             st.info(
                 "Jadwal: " +
@@ -1597,119 +1594,45 @@ if analysis:
                     key=f"schedule_reel_{index}",
                     use_container_width=True
                 ):
-                    if scheduled_dt <= datetime.now(NY_ZONE):
-                        st.error("Pilih tanggal dan jam yang akan datang.")
+                    now_local = datetime.now(LOCAL_ZONE)
+
+                    if scheduled_dt < now_local + timedelta(minutes=10):
+                        st.error(
+                            "Jadwal harus minimal 10 menit "
+                            "dari waktu sekarang."
+                        )
+
+                    elif scheduled_dt > now_local + timedelta(days=180):
+                        st.error(
+                            "Jadwal tidak boleh lebih dari 6 bulan."
+                        )
+
                     else:
                         try:
-                            with st.spinner("Mengirim Reels dan jadwal ke Facebook..."):
+                            with st.spinner(
+                                "Mengirim Reels dan jadwal ke Facebook..."
+                            ):
                                 schedule_result = publish_facebook_reel(
                                     destination,
                                     caption_value,
                                     scheduled_time=scheduled_dt
                                 )
 
-                            st.session_state[scheduled_key] = scheduled_dt.strftime(
-                                "%d-%m-%Y, %I:%M %p %Z"
+                            st.session_state[scheduled_key] = (
+                                scheduled_dt.strftime(
+                                    "%d-%m-%Y, %H:%M WIB"
+                                )
                             )
 
-                            st.success("JADWAL BERHASIL DIKIRIM KE FACEBOOK!")
+                            st.success(
+                                "JADWAL BERHASIL DIKIRIM KE FACEBOOK!"
+                            )
                             st.rerun()
 
                         except Exception as error:
-                            st.error("Gagal menjadwalkan Reels: " + str(error))
-
-            with open(destination, "rb") as video_file:
-                st.download_button(
-                    "⬇️ DOWNLOAD REELS",
-                    data=video_file,
-                    file_name=destination.name,
-                    mime="video/mp4",
-                    key=f"download_{index}",
-                    use_container_width=True
-                )
-
-            st.divider()
-            st.markdown(
-                "**🚀 Publikasikan ke Facebook Page Exotic Drive**"
-            )
-
-            if st.session_state.get(published_key):
-
-                result = st.session_state[published_key]
-
-                st.success(
-                    "Reels ini sudah berhasil diterbitkan!"
-                )
-
-                st.write(
-                    "Facebook Video ID: "
-                    + str(result.get("video_id", "-"))
-                )
-            elif st.session_state.get(scheduled_key):
-
-                st.success(
-                    "🗓️ REELS SUDAH DIJADWALKAN DI FACEBOOK."
-                )
-
-                st.info(
-                    "Publikasi langsung dinonaktifkan agar "
-                    "Reels tidak terkirim dua kali."
-                )
-            else:
-
-                st.warning(
-                    "Periksa video dan caption sebelum publikasi."
-                )
-
-                st.checkbox(
-                    "Saya menyetujui publikasi Reels ini "
-                    "ke Facebook Exotic Drive.",
-                    key=approval_key
-                )
-
-                if st.button(
-                    f"🚀 SETUJUI & PUBLISH REELS {index + 1}",
-                    type="primary",
-                    use_container_width=True,
-                    key=f"publish_facebook_{index}",
-                    disabled=not st.session_state.get(
-                        approval_key, False
-                    )
-                ):
-
-                    try:
-                        with st.spinner(
-                            "Mengirim Reels ke Facebook..."
-                        ):
-                            result = publish_facebook_reel(
-                                destination,
-                                caption_value
+                            st.error(
+                                "Gagal menjadwalkan Reels: " + str(error)
                             )
-
-                        st.session_state[published_key] = result
-
-                        st.success(
-                            "BERHASIL! REELS SUDAH DIPUBLIKASIKAN."
-                        )
-
-                        st.write(
-                            "Facebook Video ID: "
-                            + str(result.get("video_id", "-"))
-                        )
-
-                    except Exception as error:
-                        st.error(
-                            "Publikasi gagal: " + str(error)
-                        )
-
-        else:
-
-            st.info(
-                "Reels belum dibuat. Klik tombol BUAT REELS "
-                "untuk menyiapkan video."
-            )
-
-
 # =====================================================
 # FOOTER
 # =====================================================
