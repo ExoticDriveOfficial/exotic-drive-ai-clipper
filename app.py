@@ -1,5 +1,7 @@
 
 import os
+from datetime import datetime, date, time
+from zoneinfo import ZoneInfo
 import json
 import math
 import shutil
@@ -179,30 +181,29 @@ def test_facebook_connection():
         "Pemeriksaan Facebook"
     )
 
-
-def publish_facebook_reel(video_path, caption):
+def publish_facebook_reel(
+    video_path,
+    caption,
+    scheduled_time=None
+):
     page_id, token, version = get_facebook_config()
 
     video_path = Path(video_path)
 
     if not video_path.exists():
-        raise RuntimeError(
-            "File Reels tidak ditemukan."
-        )
+        raise RuntimeError("File Reels tidak ditemukan.")
 
     file_size = video_path.stat().st_size
 
     if file_size <= 0:
-        raise RuntimeError(
-            "File Reels kosong."
-        )
+        raise RuntimeError("File Reels kosong.")
 
     endpoint = (
         f"https://graph.facebook.com/"
         f"{version}/{page_id}/video_reels"
     )
 
-    # TAHAP 1: Memulai sesi upload Reels
+    # START
     start_response = requests.post(
         endpoint,
         data={
@@ -222,11 +223,10 @@ def publish_facebook_reel(video_path, caption):
 
     if not video_id or not upload_url:
         raise RuntimeError(
-            "Facebook tidak memberikan video_id "
-            "atau upload_url."
+            "Facebook tidak memberikan video_id atau upload_url."
         )
 
-    # TAHAP 2: Mengirim file video ke Facebook
+    # UPLOAD VIDEO
     headers = {
         "Authorization": "OAuth " + token,
         "offset": "0",
@@ -244,42 +244,58 @@ def publish_facebook_reel(video_path, caption):
 
     upload_data = facebook_request_check(
         upload_response,
-        "Mengunggah file video"
+        "Mengunggah video"
     )
 
     if upload_data.get("success") is False:
-        raise RuntimeError(
-            "Facebook menolak file video."
-        )
+        raise RuntimeError("Upload video gagal.")
 
-    # TAHAP 3: Menyelesaikan upload dan menerbitkan Reel
+    # FINISH: publish now or schedule
+    finish_data = {
+        "upload_phase": "FINISH",
+        "video_id": video_id,
+        "description": caption,
+        "access_token": token
+    }
+
+    if scheduled_time is not None:
+        if scheduled_time.tzinfo is None:
+            raise RuntimeError(
+                "Waktu jadwal harus memiliki zona waktu."
+            )
+
+        finish_data["video_state"] = "SCHEDULED"
+        finish_data["scheduled_publish_time"] = int(
+            scheduled_time.timestamp()
+        )
+    else:
+        finish_data["video_state"] = "PUBLISHED"
+
     finish_response = requests.post(
         endpoint,
-        data={
-            "upload_phase": "FINISH",
-            "video_id": video_id,
-            "video_state": "PUBLISHED",
-            "description": caption,
-            "access_token": token
-        },
+        data=finish_data,
         timeout=120
     )
 
-    finish_data = facebook_request_check(
+    finish_result = facebook_request_check(
         finish_response,
-        "Menerbitkan Reels"
+        "Menyelesaikan publikasi Reels"
     )
 
-    if finish_data.get("success") is not True:
+    if finish_result.get("success") is not True:
         raise RuntimeError(
-            "Facebook belum mengonfirmasi publikasi. "
-            + str(finish_data)
+            "Facebook belum mengonfirmasi proses: "
+            + str(finish_result)
         )
 
     return {
         "success": True,
         "video_id": video_id,
-        "post_id": finish_data.get("post_id")
+        "post_id": finish_result.get("post_id"),
+        "scheduled_time": (
+            scheduled_time.isoformat()
+            if scheduled_time else None
+        )
     }
 
 # =====================================================
