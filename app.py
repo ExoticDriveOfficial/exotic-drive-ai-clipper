@@ -651,48 +651,54 @@ def probe_duration(path):
 # FREE LOCAL HIGHLIGHT ANALYSIS
 # =====================================================
 
-def analyze_video(video, duration, clip_seconds=20):
 
-    temp = Path(
-        tempfile.mkdtemp(dir=WORK)
-    )
+def analyze_video(video, duration, clip_seconds=20, max_results=8):
+
+    temp = Path(tempfile.mkdtemp(dir=WORK))
+
+    # Pengaturan hemat CPU
+    SAMPLE_INTERVAL = 2
+    FRAME_WIDTH = 160
+    FRAME_HEIGHT = 90
 
     try:
 
-        # Ambil satu frame per detik pada resolusi kecil agar
-        # analisis gratis tetap relatif ringan untuk server.
+        # Ambil satu frame setiap 2 detik.
+        # Resolusi diperkecil dan penggunaan thread dibatasi.
         run_command([
             "ffmpeg",
             "-y",
+            "-threads", "1",
             "-i", str(video),
+            "-t", str(duration),
             "-vf",
-            "fps=1,scale=320:180",
-            "-q:v", "5",
+            f"fps=1/{SAMPLE_INTERVAL},scale={FRAME_WIDTH}:{FRAME_HEIGHT}",
+            "-q:v", "8",
+            "-threads", "1",
             str(temp / "frame_%06d.jpg")
         ])
 
-        files = sorted(
-            temp.glob("frame_*.jpg")
-        )
+        files = sorted(temp.glob("frame_*.jpg"))
 
         if len(files) < 2:
             raise RuntimeError(
                 "Frame video tidak dapat dibaca."
             )
 
-        # Ukur dua hal:
-        # 1) Rata-rata perubahan piksel.
-        # 2) Persentase area gambar yang berubah cukup jelas.
-        # Gabungan ini menjadi indikator aktivitas visual.
+        # Analisis perubahan visual
         motion_values = []
         previous = None
 
-        for frame in files:
+        for index, frame in enumerate(files):
 
-            image = Image.open(frame).convert("L")
+            with Image.open(frame) as source:
+                image = source.convert("L")
+
+            timestamp = index * SAMPLE_INTERVAL
 
             if previous is None:
                 motion = 0.0
+
             else:
                 difference = ImageChops.difference(
                     previous,
@@ -703,24 +709,18 @@ def analyze_video(video, duration, clip_seconds=20):
                     ImageStat.Stat(difference).mean[0] / 255.0
                 )
 
-                changed = difference.point(
-                    lambda pixel: 255 if pixel >= 20 else 0
-                )
+                motion = mean_change
 
-                histogram = changed.histogram()
-                total_pixels = max(1, image.width * image.height)
-                changed_ratio = (
-                    sum(histogram[1:]) / total_pixels
-                )
+            motion_values.append({
+                "time": float(timestamp),
+                "motion": motion
+            })
 
-                motion = (
-                    0.70 * mean_change
-                    + 0.30 * changed_ratio
-                )
+            previous = image.copy()
 
-            motion_values.append(motion)
-            previous = image
+            image.close()
 
+        # Durasi klip
         length = max(
             5,
             min(
@@ -736,21 +736,19 @@ def analyze_video(video, duration, clip_seconds=20):
             int(duration) - length
         )
 
-        step = max(1, length // 4)
+        step = max(5, length // 4)
 
-        for start in range(
-            0,
-            max_start + 1,
-            step
-        ):
+        for start in range(0, max_start + 1, step):
 
-            end_index = min(
-                len(motion_values),
+            end = min(
+                duration,
                 start + length
             )
 
-            values = motion_values[
-                max(1, start + 1):end_index
+            values = [
+                item["motion"]
+                for item in motion_values
+                if start < item["time"] <= end
             ]
 
             if not values:
@@ -759,8 +757,6 @@ def analyze_video(video, duration, clip_seconds=20):
             average_motion = sum(values) / len(values)
             peak_motion = max(values)
 
-            # Nilai gabungan memberi bobot lebih besar pada
-            # gerakan yang konsisten, dengan bonus untuk momen puncak.
             activity = (
                 0.80 * average_motion
                 + 0.20 * peak_motion
@@ -771,9 +767,10 @@ def analyze_video(video, duration, clip_seconds=20):
                 "average_motion": average_motion,
                 "peak_motion": peak_motion,
                 "start": float(start),
-                "end": float(min(duration, start + length))
+                "end": float(end)
             })
 
+        # Urutkan berdasarkan aktivitas visual tertinggi
         candidates.sort(
             key=lambda item: item["activity"],
             reverse=True
@@ -786,7 +783,7 @@ def analyze_video(video, duration, clip_seconds=20):
             start_time = candidate["start"]
             end_time = candidate["end"]
 
-            # Hindari klip-klip yang saling tumpang tindih.
+            # Hindari klip yang saling tumpang tindih
             if all(
                 end_time <= item["start"]
                 or start_time >= item["end"]
@@ -794,16 +791,14 @@ def analyze_video(video, duration, clip_seconds=20):
             ):
                 selected.append(candidate)
 
-            # Tidak ada batas 3 klip: tampilkan semua kandidat
-            # yang tidak saling tumpang tindih.
+            # Batasi jumlah hasil agar proses berikutnya lebih ringan
+            if len(selected) >= max_results:
+                break
 
         results = []
 
         for item in selected:
 
-            # Skor absolut berbasis intensitas perubahan visual,
-            # bukan angka peringkat buatan seperti 100, 96, 92.
-            # Skor tetap indikator visual, bukan pengenal aksi/viral.
             activity_score = round(
                 100 * (
                     1 - math.exp(-5 * item["activity"])
@@ -826,8 +821,8 @@ def analyze_video(video, duration, clip_seconds=20):
                     item["peak_motion"], 4
                 ),
                 "reason": (
-                    "Skor dihitung dari rata-rata perubahan visual "
-                    "dan puncak gerakan pada klip ini."
+                    "Skor berdasarkan intensitas perubahan "
+                    "visual dan gerakan dalam video."
                 )
             })
 
@@ -838,7 +833,6 @@ def analyze_video(video, duration, clip_seconds=20):
             temp,
             ignore_errors=True
         )
-
 
 # =====================================================
 # UNIQUE CAPTIONS FOR EACH REEL
