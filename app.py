@@ -1558,6 +1558,67 @@ if analysis:
 
             st.video(str(destination))
 
+            # JADWAL PUBLIKASI FACEBOOK — NEW YORK
+            NY_ZONE = ZoneInfo("America/New_York")
+
+            st.markdown("#### 🗓️ Jadwalkan Publikasi Facebook")
+            st.caption("Zona waktu: Eastern Time — New York, USA")
+
+            schedule_date = st.date_input(
+                "Tanggal publikasi",
+                value=datetime.now(NY_ZONE).date(),
+                key=f"schedule_date_{index}"
+            )
+
+            schedule_clock = st.time_input(
+                "Jam publikasi",
+                value=time(19, 0),
+                key=f"schedule_time_{index}"
+            )
+
+            scheduled_dt = datetime.combine(
+                schedule_date,
+                schedule_clock
+            ).replace(tzinfo=NY_ZONE)
+
+            st.info(
+                "Jadwal: " +
+                scheduled_dt.strftime("%d-%m-%Y, %I:%M %p %Z")
+            )
+
+            scheduled_key = f"facebook_scheduled_{index}"
+
+            if st.session_state.get(scheduled_key):
+                st.success("✅ REELS SUDAH DIJADWALKAN")
+                st.write("Waktu:", st.session_state[scheduled_key])
+
+            else:
+                if st.button(
+                    f"🗓️ SETUJUI & JADWALKAN REELS {index + 1}",
+                    key=f"schedule_reel_{index}",
+                    use_container_width=True
+                ):
+                    if scheduled_dt <= datetime.now(NY_ZONE):
+                        st.error("Pilih tanggal dan jam yang akan datang.")
+                    else:
+                        try:
+                            with st.spinner("Mengirim Reels dan jadwal ke Facebook..."):
+                                schedule_result = publish_facebook_reel(
+                                    destination,
+                                    caption_value,
+                                    scheduled_time=scheduled_dt
+                                )
+
+                            st.session_state[scheduled_key] = scheduled_dt.strftime(
+                                "%d-%m-%Y, %I:%M %p %Z"
+                            )
+
+                            st.success("JADWAL BERHASIL DIKIRIM KE FACEBOOK!")
+                            st.rerun()
+
+                        except Exception as error:
+                            st.error("Gagal menjadwalkan Reels: " + str(error))
+
             with open(destination, "rb") as video_file:
                 st.download_button(
                     "⬇️ DOWNLOAD REELS",
