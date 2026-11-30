@@ -1586,7 +1586,7 @@ if analysis:
                 scheduled_dt.strftime("%d-%m-%Y, %I:%M %p %Z")
             )
 
-            scheduled_key = f"facebook_scheduled_{index}"
+            scheduled_key = f"facebook_scheduled_{destination.stem}_{index}"
 
             if st.session_state.get(scheduled_key):
                 st.success("✅ REELS SUDAH DIJADWALKAN")
