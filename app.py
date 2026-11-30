@@ -948,6 +948,7 @@ def create_watermark(path):
 # RENDER VERTICAL REELS
 # =====================================================
 
+
 def render_reel(
     source,
     start,
@@ -955,43 +956,54 @@ def render_reel(
     destination,
     watermark=True
 ):
+    duration = max(0.1, float(end) - float(start))
 
     command = [
         "ffmpeg",
         "-y",
         "-ss", str(start),
         "-i", str(source),
-        "-t", str(max(1, end - start))
+        "-t", str(duration)
     ]
 
+    video_filter = (
+        f"[0:v]trim=duration={duration},"
+        "setpts=PTS-STARTPTS,"
+        "scale=1080:1920:"
+        "force_original_aspect_ratio=increase,"
+        "crop=1080:1920,setsar=1[v]"
+    )
+
     if watermark:
-
         watermark_path = WORK / "watermark.png"
-
         create_watermark(watermark_path)
 
         command += [
             "-i", str(watermark_path),
             "-filter_complex",
-            (
-                "[0:v]scale=1080:1920:"
-                "force_original_aspect_ratio=increase,"
-                "crop=1080:1920,setsar=1[v];"
-                "[v][1:v]overlay=40:40[vout]"
-            ),
+            video_filter
+            + ";[v][1:v]overlay=40:40[vout]",
             "-map", "[vout]",
-            "-map", "0:a?"
+            "-map", "0:a?",
+            "-af",
+            f"atrim=duration={duration},"
+            "asetpts=PTS-STARTPTS"
         ]
-
     else:
-
         command += [
             "-vf",
             (
+                f"trim=duration={duration},"
+                "setpts=PTS-STARTPTS,"
                 "scale=1080:1920:"
                 "force_original_aspect_ratio=increase,"
                 "crop=1080:1920,setsar=1"
-            )
+            ),
+            "-map", "0:v:0",
+            "-map", "0:a?",
+            "-af",
+            f"atrim=duration={duration},"
+            "asetpts=PTS-STARTPTS"
         ]
 
     command += [
@@ -1001,6 +1013,7 @@ def render_reel(
         "-c:a", "aac",
         "-b:a", "160k",
         "-pix_fmt", "yuv420p",
+        "-t", str(duration),
         "-movflags", "+faststart",
         str(destination)
     ]
@@ -1413,9 +1426,8 @@ if analysis:
                 use_container_width=True
             )
 
-    
     st.divider()
-    st.markdown("### Pilih dan buat Reels satu per satu")
+    st.markdown("### 🎬 Pilih dan buat Reels satu per satu")
 
     for index, clip in enumerate(analysis["clips"]):
 
@@ -1427,38 +1439,41 @@ if analysis:
             + f"_reel_{index + 1}.mp4"
         )
 
+        expected_duration = max(0.1, end - start)
+
         caption_key = f"caption_{index}"
         approval_key = f"approve_facebook_{index}"
+
         published_key = (
             "facebook_published_"
             + Path(analysis["name"]).stem
             + f"_{index + 1}"
         )
 
-        st.markdown(f"**Highlight {index + 1}**")
+        st.markdown(f"### Highlight {index + 1}")
 
         col1, col2, col3 = st.columns(3)
 
         col1.metric(
-            "Activity Score (0–100)",
+            "Activity Score",
             str(clip["score"]) + "/100"
         )
 
-        col2.write(f"{start:.1f}s – {end:.1f}s")
-
-        col3.write(clip["reason"])
-
-        st.caption(
-            "Rata-rata gerakan visual: "
-            + str(clip.get("average_motion", 0))
-            + " | Puncak: "
-            + str(clip.get("peak_motion", 0))
+        col2.metric(
+            "Durasi target",
+            f"{expected_duration:.1f} detik"
         )
 
-        st.markdown("**Caption Reels Facebook**")
+        col3.write(
+            f"{start:.1f}s – {end:.1f}s"
+        )
+
+        st.caption(clip["reason"])
+
+        st.markdown("**Caption Facebook Reels**")
 
         caption_value = st.text_area(
-            "Edit caption sebelum publikasi",
+            "Edit caption sebelum upload",
             value=clip.get(
                 "caption",
                 make_reel_caption(
@@ -1471,14 +1486,18 @@ if analysis:
             key=caption_key
         )
 
+        st.markdown("**📋 Caption siap disalin**")
+        st.code(caption_value, language=None)
+
         if st.button(
-            f"✂️ BUAT REELS {index + 1}",
-            key=f"render_{index}"
+            f"✂️ BUAT / ULANGI REELS {index + 1}",
+            key=f"render_{index}",
+            use_container_width=True
         ):
 
             try:
                 with st.spinner(
-                    "Membuat video vertikal 9:16..."
+                    "Membuat Reels dengan durasi yang ditentukan..."
                 ):
                     render_reel(
                         analysis["source"],
@@ -1488,15 +1507,36 @@ if analysis:
                         add_watermark
                     )
 
-                st.success("Reels berhasil dibuat!")
+                st.success(
+                    "REELS SELESAI — SIAP UPLOAD KE FACEBOOK!"
+                )
 
             except Exception as error:
                 st.error(
                     "Gagal membuat Reels: " + str(error)
                 )
 
-        # Tampilkan preview jika file sudah tersedia.
         if destination.exists():
+
+            st.success(
+                "✅ REELS SELESAI — SIAP UPLOAD KE FACEBOOK"
+            )
+
+            try:
+                actual_duration = probe_duration(destination)
+
+                st.write(
+                    f"Durasi target: {expected_duration:.2f} detik"
+                )
+
+                st.write(
+                    f"Durasi hasil: {actual_duration:.2f} detik"
+                )
+
+            except Exception:
+                st.warning(
+                    "Durasi hasil belum dapat diperiksa."
+                )
 
             st.video(str(destination))
 
@@ -1506,36 +1546,37 @@ if analysis:
                     data=video_file,
                     file_name=destination.name,
                     mime="video/mp4",
-                    key=f"download_{index}"
+                    key=f"download_{index}",
+                    use_container_width=True
                 )
 
             st.divider()
-            st.markdown("**Publikasikan ke Facebook Page Exotic Drive**")
+            st.markdown(
+                "**🚀 Publikasikan ke Facebook Page Exotic Drive**"
+            )
 
-            # Tampilkan status publikasi jika sudah berhasil.
             if st.session_state.get(published_key):
 
-                publish_result = st.session_state[published_key]
+                result = st.session_state[published_key]
 
                 st.success(
-                    "Reels ini sudah berhasil dikirim ke Facebook!"
+                    "Reels ini sudah berhasil diterbitkan!"
                 )
 
                 st.write(
                     "Facebook Video ID: "
-                    + str(publish_result.get("video_id", "-"))
+                    + str(result.get("video_id", "-"))
                 )
 
             else:
 
                 st.warning(
-                    "Periksa video dan caption terlebih dahulu. "
-                    "Publikasi hanya dilakukan setelah Anda menyetujui."
+                    "Periksa video dan caption sebelum publikasi."
                 )
 
                 st.checkbox(
-                    "Saya sudah memeriksa video dan caption, "
-                    "serta menyetujui publikasi ke Facebook Exotic Drive.",
+                    "Saya menyetujui publikasi Reels ini "
+                    "ke Facebook Exotic Drive.",
                     key=approval_key
                 )
 
@@ -1544,15 +1585,15 @@ if analysis:
                     type="primary",
                     use_container_width=True,
                     key=f"publish_facebook_{index}",
-                    disabled=not st.session_state.get(approval_key, False)
+                    disabled=not st.session_state.get(
+                        approval_key, False
+                    )
                 ):
 
                     try:
                         with st.spinner(
-                            "Mengirim Reels ke Facebook. "
-                            "Mohon jangan tutup dashboard..."
+                            "Mengirim Reels ke Facebook..."
                         ):
-
                             result = publish_facebook_reel(
                                 destination,
                                 caption_value
@@ -1561,8 +1602,7 @@ if analysis:
                         st.session_state[published_key] = result
 
                         st.success(
-                            "BERHASIL! Reels sudah diterbitkan "
-                            "ke Facebook Page Exotic Drive."
+                            "BERHASIL! REELS SUDAH DIPUBLIKASIKAN."
                         )
 
                         st.write(
@@ -1571,7 +1611,6 @@ if analysis:
                         )
 
                     except Exception as error:
-
                         st.error(
                             "Publikasi gagal: " + str(error)
                         )
@@ -1579,9 +1618,10 @@ if analysis:
         else:
 
             st.info(
-                "Buat Reels terlebih dahulu agar preview "
-                "dan tombol publikasi tersedia."
+                "Reels belum dibuat. Klik tombol BUAT REELS "
+                "untuk menyiapkan video."
             )
+
 
 # =====================================================
 # FOOTER
