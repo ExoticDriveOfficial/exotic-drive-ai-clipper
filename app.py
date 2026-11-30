@@ -2,6 +2,8 @@
 import os
 from datetime import datetime, date, time, timedelta
 from zoneinfo import ZoneInfo
+
+LOCAL_ZONE = ZoneInfo("Asia/Jakarta")
 import json
 import math
 import shutil
@@ -1556,8 +1558,7 @@ if analysis:
 
             st.video(str(destination))
 
-            # JADWAL PUBLIKASI FACEBOOK — NEW YORK
-                    st.markdown("#### 🗓️ Jadwalkan Publikasi Facebook")
+            st.markdown("#### 🗓️ Jadwalkan Publikasi Facebook")
             st.caption("Zona waktu: WIB – Indonesia")
 
             schedule_date = st.date_input(
