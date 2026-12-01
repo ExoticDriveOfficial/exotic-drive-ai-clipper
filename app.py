@@ -850,6 +850,51 @@ def analyze_video(video, duration, clip_seconds=20, max_results=8):
             if process.stdout:
                 process.stdout.close()
 
+def download_drive_file(service, file_id, destination):
+
+    from googleapiclient.http import MediaIoBaseDownload
+
+    destination = Path(destination)
+    destination.parent.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    request = service.files().get_media(
+        fileId=file_id
+    )
+
+    try:
+        with open(destination, "wb") as file_handle:
+
+            downloader = MediaIoBaseDownload(
+                file_handle,
+                request,
+                chunksize=8 * 1024 * 1024
+            )
+
+            done = False
+
+            while not done:
+                status, done = downloader.next_chunk()
+
+        if not destination.exists():
+            raise RuntimeError(
+                "File video tidak berhasil dibuat."
+            )
+
+        if destination.stat().st_size <= 0:
+            raise RuntimeError(
+                "File video hasil download kosong."
+            )
+
+        return destination
+
+    except Exception:
+        if destination.exists():
+            destination.unlink()
+        raise
+
 
 # =====================================================
 # UNIQUE CAPTIONS FOR EACH REEL
