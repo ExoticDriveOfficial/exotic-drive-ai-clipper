@@ -850,6 +850,50 @@ def analyze_video(video, duration, clip_seconds=20, max_results=8):
             if process.stdout:
                 process.stdout.close()
 
+def probe_duration(video_path):
+
+    video_path = Path(video_path)
+
+    if not video_path.exists():
+        raise RuntimeError(
+            "File video tidak ditemukan."
+        )
+
+    command = [
+        "ffprobe",
+        "-v", "error",
+        "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1",
+        str(video_path)
+    ]
+
+    result = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        timeout=60
+    )
+
+    if result.returncode != 0:
+        raise RuntimeError(
+            "FFprobe gagal membaca durasi video: "
+            + result.stderr[-1000:]
+        )
+
+    try:
+        duration = float(result.stdout.strip())
+    except (ValueError, TypeError):
+        raise RuntimeError(
+            "Durasi video tidak valid."
+        )
+
+    if not math.isfinite(duration) or duration <= 0:
+        raise RuntimeError(
+            "Durasi video tidak valid atau kosong."
+        )
+
+    return duration
+
 def download_drive_file(service, file_id, destination):
 
     from googleapiclient.http import MediaIoBaseDownload
