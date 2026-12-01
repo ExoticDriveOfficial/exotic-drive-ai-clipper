@@ -1016,57 +1016,57 @@ def render_reel(
     command = [
         "ffmpeg",
         "-y",
+        "-threads", "2",
+        "-filter_threads", "1",
         "-ss", str(start),
         "-i", str(source),
         "-t", str(duration)
     ]
 
+    # Scaling lebih ringan untuk menghemat CPU
     video_filter = (
-        f"[0:v]trim=duration={duration},"
         "setpts=PTS-STARTPTS,"
         "scale=1080:1920:"
-        "force_original_aspect_ratio=increase,"
-        "crop=1080:1920,setsar=1[v]"
+        "force_original_aspect_ratio=increase:"
+        "flags=bilinear,"
+        "crop=1080:1920,"
+        "setsar=1"
     )
 
     if watermark:
         watermark_path = WORK / "watermark.png"
-        create_watermark(watermark_path)
+
+        # Buat watermark hanya jika belum tersedia
+        if not watermark_path.exists():
+            create_watermark(watermark_path)
 
         command += [
             "-i", str(watermark_path),
             "-filter_complex",
-            video_filter
-            + ";[v][1:v]overlay=40:40[vout]",
+            f"[0:v]{video_filter}[v];"
+            "[v][1:v]overlay=40:40[vout]",
             "-map", "[vout]",
             "-map", "0:a?",
             "-af",
-            f"atrim=duration={duration},"
             "asetpts=PTS-STARTPTS"
         ]
+
     else:
         command += [
-            "-vf",
-            (
-                f"trim=duration={duration},"
-                "setpts=PTS-STARTPTS,"
-                "scale=1080:1920:"
-                "force_original_aspect_ratio=increase,"
-                "crop=1080:1920,setsar=1"
-            ),
+            "-vf", video_filter,
             "-map", "0:v:0",
             "-map", "0:a?",
             "-af",
-            f"atrim=duration={duration},"
             "asetpts=PTS-STARTPTS"
         ]
 
     command += [
         "-c:v", "libx264",
-        "-preset", "veryfast",
-        "-crf", "21",
+        "-preset", "ultrafast",
+        "-crf", "23",
+        "-threads", "2",
         "-c:a", "aac",
-        "-b:a", "160k",
+        "-b:a", "128k",
         "-pix_fmt", "yuv420p",
         "-t", str(duration),
         "-movflags", "+faststart",
