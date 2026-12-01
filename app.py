@@ -1439,53 +1439,97 @@ if analysis:
         key="render_all_reels"
     ):
         source_path = Path(analysis["source"])
+
         if not source_path.exists():
             st.error(
                 "File sumber tidak ditemukan di server. "
                 "Silakan jalankan analisis video kembali."
             )
+
+        elif not analysis["clips"]:
+            st.warning("Tidak ada klip untuk dibuat.")
+
         else:
             created_files = []
             failures = []
+            total_clips = len(analysis["clips"])
+
             progress = st.progress(0)
             status = st.empty()
 
-            for batch_index, batch_clip in enumerate(analysis["clips"]):
+            for batch_index, batch_clip in enumerate(
+                analysis["clips"]
+            ):
                 batch_destination = OUT / (
                     Path(analysis["name"]).stem
                     + f"_reel_{batch_index + 1}.mp4"
                 )
-                status.write(
-                    f"Membuat Reels {batch_index + 1} dari "
-                    f"{len(analysis['clips'])}..."
-                )
-                try:
-                    render_reel(
-                        source_path,
-                        batch_clip["start"],
-                        batch_clip["end"],
-                        batch_destination,
-                        add_watermark
-                    )
+
+                # Gunakan hasil lama jika file sudah tersedia
+                if (
+                    batch_destination.exists()
+                    and batch_destination.stat().st_size > 0
+                ):
                     created_files.append(batch_destination)
-                except Exception as batch_error:
-                    failures.append(
-                        f"Reels {batch_index + 1}: {batch_error}"
+
+                    status.write(
+                        f"Reels {batch_index + 1}: "
+                        "menggunakan hasil yang sudah tersedia."
                     )
 
+                else:
+                    status.write(
+                        f"Membuat Reels {batch_index + 1} "
+                        f"dari {total_clips}..."
+                    )
+
+                    try:
+                        render_reel(
+                            source_path,
+                            batch_clip["start"],
+                            batch_clip["end"],
+                            batch_destination,
+                            add_watermark
+                        )
+
+                        if (
+                            not batch_destination.exists()
+                            or batch_destination.stat().st_size == 0
+                        ):
+                            raise RuntimeError(
+                                "File hasil kosong atau tidak ditemukan."
+                            )
+
+                        created_files.append(batch_destination)
+
+                    except Exception as batch_error:
+                        failures.append(
+                            f"Reels {batch_index + 1}: {batch_error}"
+                        )
+
+                        if batch_destination.exists():
+                            batch_destination.unlink()
+
                 progress.progress(
-                    (batch_index + 1) / len(analysis["clips"])
+                    (batch_index + 1) / total_clips
                 )
 
             if created_files:
                 zip_path = OUT / (
-                    Path(analysis["name"]).stem + "_ALL_REELS.zip"
+                    Path(analysis["name"]).stem
+                    + "_ALL_REELS.zip"
                 )
+
+                status.write("Menyiapkan file ZIP...")
+
+                # MP4 sudah terkompresi.
+                # ZIP_STORED menghindari kompresi ulang yang membebani CPU.
                 with zipfile.ZipFile(
                     zip_path,
                     "w",
-                    compression=zipfile.ZIP_DEFLATED
+                    compression=zipfile.ZIP_STORED
                 ) as archive:
+
                     for video_path in created_files:
                         archive.write(
                             video_path,
@@ -1493,12 +1537,20 @@ if analysis:
                         )
 
                 st.session_state["all_reels_zip"] = str(zip_path)
+
                 st.success(
                     f"Selesai! {len(created_files)} dari "
-                    f"{len(analysis['clips'])} Reels berhasil dibuat."
+                    f"{total_clips} Reels tersedia."
                 )
+
                 if failures:
-                    st.warning("Beberapa klip gagal dibuat:\n" + "\n".join(failures))
+                    st.warning(
+                        "Beberapa klip gagal dibuat:\n"
+                        + "\n".join(failures)
+                    )
+
+                status.write("Semua proses batch selesai.")
+
             else:
                 st.error(
                     "Tidak ada Reels yang berhasil dibuat. "
