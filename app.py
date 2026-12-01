@@ -850,6 +850,39 @@ def analyze_video(video, duration, clip_seconds=20, max_results=8):
             if process.stdout:
                 process.stdout.close()
 
+def run_command(command, timeout=None):
+
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=timeout
+        )
+
+        if result.returncode != 0:
+            error_message = (
+                result.stderr[-2000:]
+                if result.stderr
+                else "Tidak ada detail error dari FFmpeg."
+            )
+
+            raise RuntimeError(
+                "Proses FFmpeg gagal: " + error_message
+            )
+
+        return result
+
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(
+            "Proses FFmpeg melewati batas waktu."
+        )
+
+    except FileNotFoundError:
+        raise RuntimeError(
+            "FFmpeg tidak ditemukan di server."
+        )
+
 def probe_duration(video_path):
 
     video_path = Path(video_path)
