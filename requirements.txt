@@ -5,3 +5,5 @@ google-auth>=2.35
 google-api-python-client>=2.150
 google-auth-httplib2>=0.2
 requests>=2.32
+opencv-python-headless>=4.12,<5
+onnxruntime==1.32.0
