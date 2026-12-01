@@ -594,71 +594,16 @@ def list_videos(service, folder_id):
 # DOWNLOAD FROM GOOGLE DRIVE TO SERVER DISK
 # =====================================================
 
-def download_drive_file(service, file_id, destination):
-
-    request = service.files().get_media(
-        fileId=file_id
-    )
-
-    with open(destination, "wb") as file:
-
-        downloader = MediaIoBaseDownload(
-            file,
-            request,
-            chunksize=8 * 1024 * 1024
-        )
-
-        done = False
-
-        while not done:
-            _, done = downloader.next_chunk()
-
-
-# =====================================================
-# VIDEO TOOLS
-# =====================================================
-
-def run_command(cmd):
-
-    result = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True
-    )
-
-    if result.returncode != 0:
-        raise RuntimeError(
-            result.stderr[-2000:]
-        )
-
-    return result.stdout.strip()
-
-
-def probe_duration(path):
-
-    value = run_command([
-        "ffprobe",
-        "-v", "error",
-        "-show_entries", "format=duration",
-        "-of", "default=noprint_wrappers=1:nokey=1",
-        str(path)
-    ])
-
-    return float(value)
-
-
-# =====================================================
-# FREE LOCAL HIGHLIGHT ANALYSIS
-# =====================================================
 
 def analyze_video(video, duration, clip_seconds=20, max_results=8):
 
     SAMPLE_INTERVAL = 2
-    FRAME_WIDTH = 160
-    FRAME_HEIGHT = 90
+    FRAME_WIDTH = 128
+    FRAME_HEIGHT = 72
     FRAME_BYTES = FRAME_WIDTH * FRAME_HEIGHT
 
     process = None
+    previous = None
 
     try:
         command = [
@@ -667,11 +612,15 @@ def analyze_video(video, duration, clip_seconds=20, max_results=8):
             "-hide_banner",
             "-loglevel", "error",
             "-threads", "1",
+            "-filter_threads", "1",
             "-i", str(video),
             "-t", str(duration),
+            "-an",
+            "-sn",
+            "-dn",
             "-vf",
             f"fps=1/{SAMPLE_INTERVAL},"
-            f"scale={FRAME_WIDTH}:{FRAME_HEIGHT}:flags=area,"
+            f"scale={FRAME_WIDTH}:{FRAME_HEIGHT}:flags=bilinear,"
             "format=gray",
             "-threads", "1",
             "-f", "rawvideo",
@@ -683,14 +632,11 @@ def analyze_video(video, duration, clip_seconds=20, max_results=8):
             command,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            bufsize=FRAME_BYTES
+            bufsize=FRAME_BYTES * 4
         )
 
         motion_values = []
-        previous = None
 
-        # Baca frame langsung dari FFmpeg.
-        # Tidak menyimpan ribuan file JPG.
         while True:
 
             buffer = bytearray()
@@ -726,11 +672,11 @@ def analyze_video(video, duration, clip_seconds=20, max_results=8):
                     image
                 )
 
-                mean_change = (
+                motion = (
                     ImageStat.Stat(difference).mean[0] / 255.0
                 )
 
-                motion = mean_change
+                difference.close()
 
             motion_values.append({
                 "time": float(timestamp),
@@ -754,6 +700,7 @@ def analyze_video(video, duration, clip_seconds=20, max_results=8):
 
         if previous is not None:
             previous.close()
+            previous = None
 
         if len(motion_values) < 2:
             raise RuntimeError(
@@ -768,14 +715,22 @@ def analyze_video(video, duration, clip_seconds=20, max_results=8):
             )
         )
 
-        candidates = []
-
         max_start = max(
             0,
             int(duration) - length
         )
 
         step = max(5, length // 4)
+
+        # Prefix sum untuk mempercepat perhitungan rata-rata.
+        prefix = [0.0]
+
+        for item in motion_values:
+            prefix.append(
+                prefix[-1] + item["motion"]
+            )
+
+        candidates = []
 
         for start in range(0, max_start + 1, step):
 
@@ -784,17 +739,31 @@ def analyze_video(video, duration, clip_seconds=20, max_results=8):
                 start + length
             )
 
-            values = [
-                item["motion"]
-                for item in motion_values
-                if start < item["time"] <= end
-            ]
+            first_index = max(
+                0,
+                int(start // SAMPLE_INTERVAL)
+            )
 
-            if not values:
+            last_index = min(
+                len(motion_values),
+                int(end // SAMPLE_INTERVAL) + 1
+            )
+
+            if last_index <= first_index:
                 continue
 
-            average_motion = sum(values) / len(values)
-            peak_motion = max(values)
+            count = last_index - first_index
+
+            average_motion = (
+                prefix[last_index] - prefix[first_index]
+            ) / count
+
+            peak_motion = max(
+                item["motion"]
+                for item in motion_values[
+                    first_index:last_index
+                ]
+            )
 
             activity = (
                 0.80 * average_motion
@@ -867,6 +836,10 @@ def analyze_video(video, duration, clip_seconds=20, max_results=8):
         return results
 
     finally:
+
+        if previous is not None:
+            previous.close()
+
         if process is not None:
 
             if process.poll() is None:
@@ -876,6 +849,7 @@ def analyze_video(video, duration, clip_seconds=20, max_results=8):
 
             if process.stdout:
                 process.stdout.close()
+
 
 # =====================================================
 # UNIQUE CAPTIONS FOR EACH REEL
