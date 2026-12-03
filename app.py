@@ -194,6 +194,78 @@ def detect_vehicles_yolo(frame, session, confidence=0.35):
 
     return detections
 
+def test_vehicle_detection(
+    video_path,
+    session,
+    sample_interval=2,
+    max_frames=20
+):
+
+    import cv2
+
+    cap = cv2.VideoCapture(str(video_path))
+
+    if not cap.isOpened():
+        raise RuntimeError(
+            "Video tidak dapat dibuka untuk pengujian YOLO."
+        )
+
+    fps = cap.get(cv2.CAP_PROP_FPS)
+
+    if not fps or fps <= 0:
+        cap.release()
+        raise RuntimeError("FPS video tidak valid.")
+
+    frame_step = max(
+        1,
+        int(fps * sample_interval)
+    )
+
+    results = []
+    frame_number = 0
+    sampled = 0
+
+    try:
+        while sampled < max_frames:
+
+            success, frame = cap.read()
+
+            if not success:
+                break
+
+            if frame_number % frame_step == 0:
+
+                detections = detect_vehicles_yolo(
+                    frame,
+                    session,
+                    confidence=0.35
+                )
+
+                results.append({
+                    "time": round(
+                        frame_number / fps, 2
+                    ),
+                    "vehicles": detections
+                })
+
+                sampled += 1
+
+            frame_number += 1
+
+    finally:
+        cap.release()
+
+    total = sum(
+        len(item["vehicles"])
+        for item in results
+    )
+
+    return {
+        "frames_checked": sampled,
+        "total_detections": total,
+        "results": results
+    }
+
 # =====================================================
 # GOOGLE DRIVE CONNECTION
 # =====================================================
