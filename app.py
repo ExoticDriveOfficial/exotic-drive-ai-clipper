@@ -53,53 +53,44 @@ MODEL_URL = (
 )
 
 
-@st.cache_resource
-def get_yolo_session():
 
-    if not MODEL_PATH.exists():
+def get_drive():
 
-        response = requests.get(
-            MODEL_URL,
-            stream=True,
-            timeout=(20, 180)
+    if "google_drive" not in st.secrets:
+        raise RuntimeError(
+            "Google Drive Secrets belum diatur."
         )
 
-        response.raise_for_status()
+    raw = st.secrets["google_drive"]["token_json"]
+    info = json.loads(raw)
 
-        temp_path = MODEL_PATH.with_suffix(".download")
-
-        with open(temp_path, "wb") as file:
-
-            for chunk in response.iter_content(
-                chunk_size=1024 * 1024
-            ):
-
-                if chunk:
-                    file.write(chunk)
-
-        if temp_path.stat().st_size < 1_000_000:
-
-            temp_path.unlink(missing_ok=True)
-
-            raise RuntimeError(
-                "File model YOLO tidak valid atau terlalu kecil."
-            )
-
-        temp_path.replace(MODEL_PATH)
-
-    session = ort.InferenceSession(
-        str(MODEL_PATH),
-        providers=["CPUExecutionProvider"]
+    creds = Credentials.from_authorized_user_info(
+        info,
+        scopes=SCOPES
     )
 
-    return session
-WORK.mkdir(exist_ok=True)
-OUT.mkdir(exist_ok=True)
+    if creds.expired and creds.refresh_token:
+        try:
+            creds.refresh(Request())
+        except Exception as error:
+            raise RuntimeError(
+                "Refresh Token Google Drive gagal. "
+                "Periksa kembali OAuth Client dan token.json."
+            ) from error
 
-SCOPES = ["https://www.googleapis.com/auth/drive.file"]
+    if not creds.valid:
+        raise RuntimeError(
+            "Token Google Drive tidak valid."
+        )
 
-FOLDER_NAME = "EXOTIC DRIVE AI UPLOADS"
+    service = build(
+        "drive",
+        "v3",
+        credentials=creds,
+        cache_discovery=False
+    )
 
+    return service, creds
 
 # =====================================================
 # GOOGLE DRIVE CONNECTION
@@ -348,7 +339,7 @@ def create_upload_session(
 ):
 
     url = (
-        "https://www.googleapis.com/upload/drive/v3/files"
+        "https://www.google.com/upload/drive/v3/files"
         "?uploadType=resumable"
         "&fields=id,name,size,mimeType,webViewLink"
     )
