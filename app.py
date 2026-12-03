@@ -105,14 +105,14 @@ FOLDER_NAME = "EXOTIC DRIVE AI UPLOADS"
 # GOOGLE DRIVE CONNECTION
 # =====================================================
 
-@st.cache_resource
 def get_drive():
 
     if "google_drive" not in st.secrets:
-        raise RuntimeError("Google Drive Secrets belum diatur.")
+        raise RuntimeError(
+            "Google Drive Secrets belum diatur."
+        )
 
     raw = st.secrets["google_drive"]["token_json"]
-
     info = json.loads(raw)
 
     creds = Credentials.from_authorized_user_info(
@@ -121,11 +121,20 @@ def get_drive():
     )
 
     if creds.expired and creds.refresh_token:
-        creds.refresh(Request())
+        try:
+            creds.refresh(Request())
+
+        except Exception as error:
+            raise RuntimeError(
+                "Refresh Token Google Drive sudah kedaluwarsa "
+                "atau dicabut. Hubungkan ulang Google Drive "
+                "dan simpan Refresh Token baru di Streamlit Secrets."
+            ) from error
 
     if not creds.valid:
         raise RuntimeError(
-            "Token Google Drive tidak valid. Periksa OAuth."
+            "Token Google Drive tidak valid. "
+            "Silakan hubungkan ulang Google Drive."
         )
 
     service = build(
@@ -136,36 +145,6 @@ def get_drive():
     )
 
     return service, creds
-
-
-def get_folder(service):
-
-    query = (
-        "name='" + FOLDER_NAME + "' "
-        "and mimeType='application/vnd.google-apps.folder' "
-        "and trashed=false"
-    )
-
-    result = service.files().list(
-        q=query,
-        fields="files(id,name)",
-        pageSize=20
-    ).execute()
-
-    folders = result.get("files", [])
-
-    if folders:
-        return folders[0]["id"]
-
-    folder = service.files().create(
-        body={
-            "name": FOLDER_NAME,
-            "mimeType": "application/vnd.google-apps.folder"
-        },
-        fields="id,name"
-    ).execute()
-
-    return folder["id"]
 
 
 # =====================================================
