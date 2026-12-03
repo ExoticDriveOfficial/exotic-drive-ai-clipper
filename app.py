@@ -1008,23 +1008,29 @@ if analysis:
         st.markdown("**Caption siap disalin**")
         st.code(caption_value, language=None)
 
-        if st.button(f"✂️ BUAT / ULANGI REELS {index+1}",
-                     key=f"render_{Path(analysis['name']).stem}_{index}",
-                     use_container_width=True):
+        if st.button(
+            f"✂️ BUAT / ULANGI REELS {index+1}",
+            key=f"render_{Path(analysis['name']).stem}_{index}",
+            use_container_width=True
+        ):
             try:
-                with st.spinner("Membuat video Reels 9:16..."):
-                   render_reel(
-    analysis["source"],
-    start,
-    end,
-    destination,
-    watermark=add_watermark,
-    session=get_yolo_session() if use_yolo else None,
-    use_tracking=use_yolo
-)
-                st.success("REELS SELESAI — SIAP UPLOAD KE FACEBOOK!")
+                with st.spinner("Membuat video Reels 9:16 dengan YOLO tracking..."):
+                    yolo_session = get_yolo_session() if use_yolo else None
+
+                    render_reel(
+                        analysis["source"],
+                        start,
+                        end,
+                        destination,
+                        watermark=add_watermark,
+                        session=yolo_session,
+                        use_tracking=use_yolo
+                    )
+
+                st.success("REELS SELESAI — SIAP DIUNDUH!")
+
             except Exception as error:
-                st.error("Gagal membuat Reels: "+str(error))
+                st.error("Gagal membuat Reels: " + str(error))
 
         if destination.exists() and destination.stat().st_size > 0:
             st.success("✅ REELS SELESAI — SIAP UPLOAD KE FACEBOOK")
