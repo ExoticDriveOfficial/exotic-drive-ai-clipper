@@ -954,7 +954,15 @@ if analysis:
                 dest = OUT/(Path(analysis["name"]).stem+f"_reel_{i+1}.mp4")
                 try:
                     status.write(f"Membuat Reels {i+1} dari {len(clips)}...")
-                    render_reel(source_path, clip["start"], clip["end"], dest, add_watermark)
+                   render_reel(
+    source_path,
+    clip["start"],
+    clip["end"],
+    dest,
+    watermark=add_watermark,
+    session=get_yolo_session() if use_yolo else None,
+    use_tracking=use_yolo
+)
                     if not dest.exists() or dest.stat().st_size == 0:
                         raise RuntimeError("File hasil kosong.")
                     created.append(dest)
@@ -1005,7 +1013,15 @@ if analysis:
                      use_container_width=True):
             try:
                 with st.spinner("Membuat video Reels 9:16..."):
-                    render_reel(analysis["source"],start,end,destination,add_watermark)
+                   render_reel(
+    analysis["source"],
+    start,
+    end,
+    destination,
+    watermark=add_watermark,
+    session=get_yolo_session() if use_yolo else None,
+    use_tracking=use_yolo
+)
                 st.success("REELS SELESAI — SIAP UPLOAD KE FACEBOOK!")
             except Exception as error:
                 st.error("Gagal membuat Reels: "+str(error))
@@ -1019,6 +1035,19 @@ if analysis:
             except Exception:
                 st.warning("Durasi hasil belum dapat diperiksa.")
             st.video(str(destination))
+            # DOWNLOAD REELS MP4
+try:
+    with open(destination, "rb") as video_file:
+        st.download_button(
+            label=f"⬇️ DOWNLOAD REELS {index+1} (MP4)",
+            data=video_file,
+            file_name=destination.name,
+            mime="video/mp4",
+            use_container_width=True,
+            key=f"download_mp4_{destination.stem}"
+        )
+except Exception as error:
+    st.error("Gagal menyiapkan download MP4: " + str(error))
             st.markdown("##### 🗓️ Jadwalkan Publikasi Facebook")
             st.caption("Zona waktu: WIB – Indonesia")
             schedule_date = st.date_input(
