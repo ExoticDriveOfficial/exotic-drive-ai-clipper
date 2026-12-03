@@ -12,7 +12,9 @@ import tempfile
 import zipfile
 import requests
 import streamlit as st
-
+import cv2
+import numpy as np
+import onnxruntime as ort
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont, ImageChops, ImageStat
 from google.oauth2.credentials import Credentials
@@ -36,7 +38,61 @@ st.set_page_config(
 BASE = Path(__file__).parent
 WORK = BASE / "work"
 OUT = BASE / "outputs"
+# =====================================================
+# YOLO NANO ONNX MODEL
+# =====================================================
 
+MODEL_DIR = BASE / "models"
+MODEL_DIR.mkdir(exist_ok=True)
+
+MODEL_PATH = MODEL_DIR / "yolov8n.onnx"
+
+MODEL_URL = (
+    "https://huggingface.co/Kalray/yolov8/"
+    "resolve/main/yolov8n.onnx"
+)
+
+
+@st.cache_resource
+def get_yolo_session():
+
+    if not MODEL_PATH.exists():
+
+        response = requests.get(
+            MODEL_URL,
+            stream=True,
+            timeout=(20, 180)
+        )
+
+        response.raise_for_status()
+
+        temp_path = MODEL_PATH.with_suffix(".download")
+
+        with open(temp_path, "wb") as file:
+
+            for chunk in response.iter_content(
+                chunk_size=1024 * 1024
+            ):
+
+                if chunk:
+                    file.write(chunk)
+
+        if temp_path.stat().st_size < 1_000_000:
+
+            temp_path.unlink(missing_ok=True)
+
+            raise RuntimeError(
+                "File model YOLO tidak valid atau terlalu kecil."
+            )
+
+        temp_path.replace(MODEL_PATH)
+
+    session = ort.InferenceSession(
+        str(MODEL_PATH),
+        providers=["CPUExecutionProvider"]
+    )
+
+    return session
 WORK.mkdir(exist_ok=True)
 OUT.mkdir(exist_ok=True)
 
@@ -1255,7 +1311,49 @@ with st.sidebar:
         "dibandingkan dengan bagian lain dalam video."
     )
 
+# =====================================================
+# TEST SMART OBJECT TRACKING MODEL
+# =====================================================
 
+st.divider()
+st.subheader("🤖 Smart Object Tracking AI")
+
+if st.button(
+    "⬇️ DOWNLOAD & TEST YOLO NANO",
+    use_container_width=True
+):
+
+    try:
+
+        with st.spinner(
+            "Mengunduh dan memuat model AI YOLO Nano..."
+        ):
+
+            session = get_yolo_session()
+
+        st.success(
+            "MODEL YOLO NANO BERHASIL DIMUAT!"
+        )
+
+        st.write(
+            "Input model:",
+            session.get_inputs()[0].shape
+        )
+
+        st.write(
+            "Output model:",
+            session.get_outputs()[0].shape
+        )
+
+        st.info(
+            "Model siap untuk tahap deteksi dan pelacakan truk."
+        )
+
+    except Exception as error:
+
+        st.error(
+            "Gagal memuat model YOLO: " + str(error)
+        )
 # =====================================================
 # UPLOAD SECTION
 # =====================================================
