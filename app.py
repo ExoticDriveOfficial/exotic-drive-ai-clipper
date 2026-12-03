@@ -19,6 +19,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont, ImageChops, ImageStat
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
+SCOPES = ["https://www.googleapis.com/auth/drive.file"]
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseDownload
 import streamlit.components.v1 as components
