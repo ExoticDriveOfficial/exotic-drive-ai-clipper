@@ -1662,6 +1662,95 @@ else:
         f"Ukuran video: {size_mb:.1f} MB"
     )
     
+    # =================================================
+    # TEST YOLO VEHICLE DETECTION
+    # =================================================
+
+    if st.button(
+        "🚙 TEST DETEKSI KENDARAAN YOLO",
+        use_container_width=True
+    ):
+
+        try:
+
+            source_test = WORK / (
+                "yolo_test_" +
+                selected_id + "_" +
+                Path(selected_file["name"]).name
+            )
+
+            with st.spinner(
+                "Memuat model YOLO dan mengunduh video..."
+            ):
+
+                session = get_yolo_session()
+
+                download_drive_file(
+                    service,
+                    selected_id,
+                    source_test
+                )
+
+            with st.spinner(
+                "YOLO sedang mendeteksi kendaraan..."
+            ):
+
+                test_result = test_vehicle_detection(
+                    source_test,
+                    session,
+                    sample_interval=2,
+                    max_frames=20
+                )
+
+            st.success(
+                "PENGUJIAN YOLO SELESAI!"
+            )
+
+            st.metric(
+                "Total kendaraan terdeteksi",
+                test_result["total_detections"]
+            )
+
+            st.write(
+                "Jumlah frame diperiksa:",
+                test_result["frames_checked"]
+            )
+
+            detection_rows = []
+
+            for item in test_result["results"]:
+
+                for vehicle in item["vehicles"]:
+
+                    detection_rows.append({
+                        "Waktu (detik)": item["time"],
+                        "Objek": vehicle["class_name"],
+                        "Confidence": round(
+                            vehicle["confidence"], 3
+                        ),
+                        "Posisi": vehicle["center"]
+                    })
+
+            if detection_rows:
+
+                st.dataframe(
+                    detection_rows,
+                    use_container_width=True
+                )
+
+            else:
+
+                st.warning(
+                    "Belum ada kendaraan terdeteksi. "
+                    "Coba video lain yang menampilkan truk dengan jelas."
+                )
+
+        except Exception as error:
+
+            st.error(
+                "Pengujian YOLO gagal: " + str(error)
+            )
+
     st.divider()
 
     st.markdown("#### 🗑️ Hapus Video dari Google Drive")
