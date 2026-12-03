@@ -94,6 +94,106 @@ def get_yolo_session():
 
     return session
 
+def detect_vehicles_yolo(frame, session, confidence=0.35):
+
+    import cv2
+    import numpy as np
+
+    height, width = frame.shape[:2]
+
+    # Resize dan normalisasi gambar
+    image = cv2.resize(
+        frame,
+        (640, 640)
+    )
+
+    image = cv2.cvtColor(
+        image,
+        cv2.COLOR_BGR2RGB
+    )
+
+    image = image.astype(
+        np.float32
+    ) / 255.0
+
+    image = np.transpose(
+        image,
+        (2, 0, 1)
+    )
+
+    image = np.expand_dims(
+        image,
+        axis=0
+    )
+
+    # Jalankan YOLO
+    input_name = session.get_inputs()[0].name
+
+    output = session.run(
+        None,
+        {input_name: image}
+    )[0]
+
+    predictions = output[0].T
+
+    detections = []
+
+    # COCO class:
+    # 2 = car
+    # 5 = bus
+    # 7 = truck
+    vehicle_classes = [2, 5, 7]
+
+    for prediction in predictions:
+
+        scores = prediction[4:]
+
+        class_id = int(
+            np.argmax(scores)
+        )
+
+        score = float(
+            scores[class_id]
+        )
+
+        if class_id not in vehicle_classes:
+            continue
+
+        if score < confidence:
+            continue
+
+        cx, cy, bw, bh = prediction[:4]
+
+        x1 = int((cx - bw / 2) * width / 640)
+        y1 = int((cy - bh / 2) * height / 640)
+        x2 = int((cx + bw / 2) * width / 640)
+        y2 = int((cy + bh / 2) * height / 640)
+
+        x1 = max(0, min(width, x1))
+        y1 = max(0, min(height, y1))
+        x2 = max(0, min(width, x2))
+        y2 = max(0, min(height, y2))
+
+        if x2 <= x1 or y2 <= y1:
+            continue
+
+        detections.append({
+            "class_id": class_id,
+            "class_name": {
+                2: "car",
+                5: "bus",
+                7: "truck"
+            }[class_id],
+            "confidence": score,
+            "box": [x1, y1, x2, y2],
+            "center": [
+                (x1 + x2) // 2,
+                (y1 + y2) // 2
+            ]
+        })
+
+    return detections
+
 # =====================================================
 # GOOGLE DRIVE CONNECTION
 # =====================================================
