@@ -53,6 +53,47 @@ MODEL_URL = (
     "resolve/main/yolov8n.onnx"
 )
 
+def get_yolo_session():
+
+    import onnxruntime as ort
+
+    # Download model jika belum tersedia
+    if not MODEL_PATH.exists():
+
+        MODEL_DIR.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        response = requests.get(
+            MODEL_URL,
+            stream=True,
+            timeout=(30, 300)
+        )
+
+        response.raise_for_status()
+
+        with open(MODEL_PATH, "wb") as file:
+            for chunk in response.iter_content(
+                chunk_size=1024 * 1024
+            ):
+                if chunk:
+                    file.write(chunk)
+
+    # Pastikan file model tidak kosong
+    if not MODEL_PATH.exists() or MODEL_PATH.stat().st_size == 0:
+        raise RuntimeError(
+            "File model YOLO kosong atau gagal diunduh."
+        )
+
+    # Muat model menggunakan CPU
+    session = ort.InferenceSession(
+        str(MODEL_PATH),
+        providers=["CPUExecutionProvider"]
+    )
+
+    return session
+
 # =====================================================
 # GOOGLE DRIVE CONNECTION
 # =====================================================
