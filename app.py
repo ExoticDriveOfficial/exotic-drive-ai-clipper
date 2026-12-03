@@ -417,279 +417,124 @@ def create_watermark(path):
     image.save(path)
 
 
-
 def render_reel(
-    source,
-    start,
-    end,
-    destination,
-    watermark=True,
-    session=None,
-    use_tracking=True
+    source, start, end, destination, watermark=True,
+    session=None, use_tracking=True, detect_every=8
 ):
-    """
-    Membuat Reels vertikal 9:16 dengan tracking kendaraan YOLO.
-    Deteksi dilakukan berkala, lalu posisi objek dihaluskan
-    dan diikuti selama proses rendering.
-    """
-
+    """Render Reels 9:16; YOLO mengarahkan crop mengikuti kendaraan."""
     source = Path(source)
     destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
-
     duration = max(0.1, float(end) - float(start))
 
-    if not source.exists():
-        raise RuntimeError("Video sumber tidak ditemukan.")
-
     cap = cv2.VideoCapture(str(source))
-
     if not cap.isOpened():
-        raise RuntimeError("Video tidak dapat dibuka.")
+        raise RuntimeError("Video sumber tidak dapat dibuka.")
 
     fps = cap.get(cv2.CAP_PROP_FPS)
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-
-    if fps <= 0 or width <= 0 or height <= 0:
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    if not fps or fps <= 0 or width <= 0 or height <= 0:
         cap.release()
-        raise RuntimeError("Informasi video tidak valid.")
+        raise RuntimeError("Informasi FPS/resolusi video tidak valid.")
 
     start_frame = max(0, int(float(start) * fps))
-    end_frame = max(start_frame + 1, int(float(end) * fps))
+    end_frame = min(total_frames if total_frames > 0 else start_frame + int(duration*fps),
+                    int((float(start) + duration) * fps))
+    frame_count = max(1, end_frame - start_frame)
 
-    crop_width = min(width, int(height * 9 / 16))
-    crop_height = min(height, int(width * 16 / 9))
+    # Crop 9:16 sesuai ukuran sumber. Untuk video landscape, crop bergerak horizontal.
+    crop_h = height
+    crop_w = int(round(crop_h * 9 / 16))
+    if crop_w > width:
+        crop_w = width
+        crop_h = int(round(crop_w * 16 / 9))
+    crop_w = max(1, min(width, crop_w))
+    crop_h = max(1, min(height, crop_h))
 
-    # Posisi objek yang terdeteksi pada beberapa titik waktu.
-    tracking_points = []
-
-    if use_tracking and session is not None:
-        cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
-
-        sample_step = max(1, int(fps * 0.5))
-        frame_index = start_frame
-        previous_center = None
-
-        while frame_index < end_frame:
-            cap.set(cv2.CAP_PROP_POS_FRAMES, frame_index)
-            ok, frame = cap.read()
-
-            if not ok:
-                break
-
-            detections = detect_vehicles_yolo(
-                frame,
-                session,
-                confidence=0.30
-            )
-
-            selected = None
-
-            if detections:
-                if previous_center is None:
-                    # Awal tracking: pilih kendaraan dengan area terbesar.
-                    selected = max(
-                        detections,
-                        key=lambda x: (
-                            (x["box"][2] * x["box"][3])
-                            * x["confidence"]
-                        )
-                    )
-                else:
-                    # Frame berikutnya: pilih objek terdekat dari posisi
-                    # sebelumnya, dengan mempertimbangkan ukuran objek.
-                    def tracking_score(item):
-                        cx, cy = item["center"]
-                        px, py = previous_center
-
-                        distance = math.sqrt(
-                            (cx - px) ** 2 + (cy - py) ** 2
-                        )
-
-                        area = item["box"][2] * item["box"][3]
-
-                        return distance - min(area / 1000, 100)
-
-                    selected = min(detections, key=tracking_score)
-
-            if selected:
-                center = selected["center"]
-                previous_center = (
-                    float(center[0]),
-                    float(center[1])
-                )
-
-            if previous_center is not None:
-                tracking_points.append((
-                    float(frame_index),
-                    previous_center[0],
-                    previous_center[1]
-                ))
-
-            frame_index += sample_step
-
-    cap.release()
-
-    # Membuat video sementara tanpa audio.
-    temp_video = WORK / (
-        destination.stem + "_tracking_temp.mp4"
-    )
-
-    cap = cv2.VideoCapture(str(source))
-    cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
-
+    temp_video = WORK / (destination.stem + "_tracking_tmp.mp4")
     fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-
-    writer = cv2.VideoWriter(
-        str(temp_video),
-        fourcc,
-        fps,
-        (1080, 1920)
-    )
-
+    writer = cv2.VideoWriter(str(temp_video), fourcc, fps, (1080, 1920))
     if not writer.isOpened():
         cap.release()
-        raise RuntimeError("Gagal membuat video sementara.")
+        raise RuntimeError("VideoWriter gagal membuat video sementara.")
 
-    # Pusat crop awal.
-    center_x = width / 2
-    center_y = height / 2
-
-    point_index = 0
-    frame_index = start_frame
-    last_x, last_y = center_x, center_y
-
+    center_x, center_y = width / 2, height / 2
+    last_detection = None
+    frame_index = 0
+    detected_frames = 0
     try:
-        while frame_index < end_frame:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
+        while frame_index < frame_count:
             ok, frame = cap.read()
-
             if not ok:
                 break
 
-            # Interpolasi posisi objek di antara titik deteksi.
-            if tracking_points:
-                while (
-                    point_index + 1 < len(tracking_points)
-                    and tracking_points[point_index + 1][0] < frame_index
-                ):
-                    point_index += 1
+            if use_tracking and session is not None and (frame_index % max(1, int(detect_every)) == 0):
+                detections = detect_vehicles_yolo(frame, session, confidence=0.30)
+                if detections:
+                    # Prioritaskan objek besar; jika ada posisi sebelumnya, pilih yang terdekat.
+                    def object_rank(item):
+                        x1, y1, x2, y2 = item["box"]
+                        area = max(1, (x2-x1) * (y2-y1))
+                        cx, cy = item["center"]
+                        distance = abs(cx-center_x) / max(1, width) + abs(cy-center_y) / max(1, height)
+                        return area * (1.0 - min(0.8, distance * 0.5)) * item["confidence"]
+                    target = max(detections, key=object_rank)
+                    tx, ty = target["center"]
+                    # EMA agar crop tidak bergetar.
+                    center_x = 0.72 * center_x + 0.28 * tx
+                    center_y = 0.82 * center_y + 0.18 * ty
+                    last_detection = target
+                    detected_frames += 1
 
-                p1 = tracking_points[point_index]
-
-                if point_index + 1 < len(tracking_points):
-                    p2 = tracking_points[point_index + 1]
-
-                    if p2[0] > p1[0]:
-                        ratio = (
-                            (frame_index - p1[0])
-                            / (p2[0] - p1[0])
-                        )
-                        ratio = max(0.0, min(1.0, ratio))
-
-                        target_x = p1[1] + (
-                            p2[1] - p1[1]
-                        ) * ratio
-
-                        target_y = p1[2] + (
-                            p2[2] - p1[2]
-                        ) * ratio
-                    else:
-                        target_x, target_y = p1[1], p1[2]
-                else:
-                    target_x, target_y = p1[1], p1[2]
-
-                # Smoothing supaya kamera virtual tidak bergerak mendadak.
-                last_x = last_x * 0.80 + target_x * 0.20
-                last_y = last_y * 0.80 + target_y * 0.20
-
-            else:
-                last_x, last_y = center_x, center_y
-
-            # Hitung area crop 9:16.
-            if width / height > 9 / 16:
-                cw = crop_width
-                ch = height
-            else:
-                cw = width
-                ch = crop_height
-
-            x1 = int(last_x - cw / 2)
-            y1 = int(last_y - ch / 2)
-
-            x1 = max(0, min(width - cw, x1))
-            y1 = max(0, min(height - ch, y1))
-
-            cropped = frame[
-                y1:y1 + ch,
-                x1:x1 + cw
-            ]
-
-            output_frame = cv2.resize(
-                cropped,
-                (1080, 1920),
-                interpolation=cv2.INTER_LINEAR
-            )
-
+            x0 = int(round(center_x - crop_w / 2))
+            y0 = int(round(center_y - crop_h / 2))
+            x0 = max(0, min(width - crop_w, x0))
+            y0 = max(0, min(height - crop_h, y0))
+            cropped = frame[y0:y0+crop_h, x0:x0+crop_w]
+            output_frame = cv2.resize(cropped, (1080, 1920), interpolation=cv2.INTER_AREA)
             writer.write(output_frame)
             frame_index += 1
-
     finally:
         cap.release()
         writer.release()
 
-    if not temp_video.exists() or temp_video.stat().st_size == 0:
-        raise RuntimeError("Video hasil tracking kosong.")
+    if frame_index == 0 or not temp_video.exists() or temp_video.stat().st_size == 0:
+        if temp_video.exists():
+            temp_video.unlink()
+        raise RuntimeError("Tidak ada frame yang berhasil diproses untuk Reels.")
 
-    # Gabungkan video hasil crop dengan audio asli.
+    # Gabungkan video crop dengan audio asli; map audio hanya satu kali.
     cmd = [
-        "ffmpeg", "-y", "-nostdin",
-        "-threads", "2",
-        "-i", str(temp_video),
-        "-ss", str(start),
-        "-i", str(source),
-        "-t", str(duration),
-        "-map", "0:v:0",
-        "-map", "1:a?",
+        "ffmpeg", "-y", "-nostdin", "-threads", "2", "-filter_threads", "1",
+        "-i", str(temp_video), "-ss", str(start), "-t", str(duration), "-i", str(source)
     ]
-
     if watermark:
         wm = WORK / "watermark.png"
-
         if not wm.exists():
             create_watermark(wm)
-
-        cmd += [
-            "-i", str(wm),
-            "-filter_complex",
-            "[0:v][2:v]overlay=40:40[vout]",
-            "-map", "[vout]",
-            "-map", "1:a?",
-        ]
-
+        cmd += ["-i", str(wm), "-filter_complex",
+                "[0:v][2:v]overlay=40:40[vout]", "-map", "[vout]", "-map", "1:a?"]
+    else:
+        cmd += ["-map", "0:v:0", "-map", "1:a?"]
     cmd += [
-        "-c:v", "libx264",
-        "-preset", "ultrafast",
-        "-crf", "23",
-        "-threads", "2",
-        "-pix_fmt", "yuv420p",
-        "-c:a", "aac",
-        "-b:a", "128k",
-        "-shortest",
-        "-movflags", "+faststart",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
+        "-threads", "2", "-pix_fmt", "yuv420p", "-c:a", "aac",
+        "-b:a", "128k", "-t", str(duration), "-movflags", "+faststart",
         str(destination)
     ]
+    try:
+        run_command(cmd, timeout=3600)
+    finally:
+        if temp_video.exists():
+            temp_video.unlink()
 
-    run_command(cmd, timeout=3600)
-
-    if temp_video.exists():
-        temp_video.unlink()
-
-    if not destination.exists() or destination.stat().st_size == 0:
-        raise RuntimeError("File Reels akhir gagal dibuat.")
-
-    return destination
-
+    if not destination.exists() or destination.stat().st_size <= 0:
+        raise RuntimeError("FFmpeg tidak menghasilkan file Reels.")
+    return {"frames": frame_index, "detected_frames": detected_frames,
+            "tracking_used": bool(use_tracking and session is not None)}
 
 
 # ========================== FACEBOOK ==========================
@@ -804,7 +649,7 @@ with st.sidebar:
     clip_seconds = st.slider("Durasi Reels", 10, 30, 20)
     add_watermark = st.checkbox("Watermark EXOTIC DRIVE", value=True)
     use_yolo = st.checkbox("Gunakan YOLO untuk memilih highlight kendaraan", value=True)
-    st.info("YOLO mendeteksi mobil, bus, dan truk. Crop vertikal saat ini masih crop tengah, belum mengikuti posisi truk.")
+    st.info("YOLO mendeteksi mobil, bus, dan truk. Saat membuat Reels, crop 9:16 dapat mengikuti posisi kendaraan yang terdeteksi.")
 
 st.divider()
 st.subheader("📘 Koneksi Facebook Exotic Drive")
@@ -938,39 +783,48 @@ if analysis:
     st.subheader("3. Pilihan Hook dan Highlight")
     st.write("Video:", analysis["name"])
     st.success(f"Ditemukan {len(analysis['clips'])} pilihan highlight.")
-    st.info("Activity Score membandingkan gerakan visual dan deteksi kendaraan, bukan prediksi viral. Gerakan kamera dapat memengaruhi skor.")
+    st.info("Activity Score menggabungkan gerakan visual dan deteksi kendaraan. Skor bukan jaminan viral; gerakan kamera juga dapat memengaruhi hasil.")
 
     st.markdown("### 🎬 Buat semua Reels sekaligus")
-    if st.button(f"🎬 BUAT SEMUA REELS ({len(analysis['clips'])} KLIP)",
-                 type="primary", use_container_width=True, key="render_all"):
+    if st.button(
+        f"🎬 BUAT SEMUA REELS ({len(analysis['clips'])} KLIP)",
+        type="primary", use_container_width=True, key="render_all"
+    ):
         source_path = Path(analysis["source"])
         if not source_path.exists():
             st.error("File sumber tidak ditemukan. Jalankan analisis ulang.")
         else:
             created, failures = [], []
-            progress, status = st.progress(0), st.empty()
+            progress = st.progress(0)
+            status = st.empty()
             clips = analysis["clips"]
+            yolo_session = None
+            if use_yolo:
+                try:
+                    with st.spinner("Memuat model YOLO untuk Smart Object Tracking..."):
+                        yolo_session = get_yolo_session()
+                except Exception as error:
+                    st.error("Model YOLO gagal dimuat: " + str(error))
+                    st.stop()
+
             for i, clip in enumerate(clips):
-                dest = OUT/(Path(analysis["name"]).stem+f"_reel_{i+1}.mp4")
+                dest = OUT / (Path(analysis["name"]).stem + f"_reel_{i+1}.mp4")
                 try:
                     status.write(f"Membuat Reels {i+1} dari {len(clips)}...")
-                   render_reel(
-    source_path,
-    clip["start"],
-    clip["end"],
-    dest,
-    watermark=add_watermark,
-    session=get_yolo_session() if use_yolo else None,
-    use_tracking=use_yolo
-)
+                    render_reel(
+                        source_path, clip["start"], clip["end"], dest,
+                        watermark=add_watermark, session=yolo_session,
+                        use_tracking=use_yolo
+                    )
                     if not dest.exists() or dest.stat().st_size == 0:
                         raise RuntimeError("File hasil kosong.")
                     created.append(dest)
                 except Exception as error:
                     failures.append(f"Reels {i+1}: {error}")
-                progress.progress((i+1)/len(clips))
+                progress.progress((i + 1) / max(1, len(clips)))
+
             if created:
-                zip_path = OUT/(Path(analysis["name"]).stem+"_ALL_REELS.zip")
+                zip_path = OUT / (Path(analysis["name"]).stem + "_ALL_REELS.zip")
                 with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as archive:
                     for path in created:
                         archive.write(path, arcname=path.name)
@@ -984,25 +838,28 @@ if analysis:
     if saved_zip and Path(saved_zip).exists():
         zpath = Path(saved_zip)
         with open(zpath, "rb") as handle:
-            st.download_button("⬇️ DOWNLOAD SEMUA REELS (ZIP)", data=handle,
-                               file_name=zpath.name, mime="application/zip",
-                               use_container_width=True, key="download_zip")
+            st.download_button(
+                "⬇️ DOWNLOAD SEMUA REELS (ZIP)", data=handle,
+                file_name=zpath.name, mime="application/zip",
+                use_container_width=True, key="download_zip"
+            )
 
     st.divider()
     st.markdown("### 🎬 Pilih dan buat Reels satu per satu")
     for index, clip in enumerate(analysis["clips"]):
         start, end = clip["start"], clip["end"]
-        target_duration = max(.1, end-start)
-        destination = OUT/(Path(analysis["name"]).stem+f"_reel_{index+1}.mp4")
+        target_duration = max(0.1, end - start)
+        destination = OUT / (Path(analysis["name"]).stem + f"_reel_{index+1}.mp4")
         st.markdown(f"#### Highlight {index+1}")
-        c1,c2,c3 = st.columns(3)
+        c1, c2, c3 = st.columns(3)
         c1.metric("Activity Score", f"{clip['score']}/100")
         c2.metric("Durasi target", f"{target_duration:.1f} detik")
         c3.write(f"{start:.1f}s – {end:.1f}s")
         st.caption(clip["reason"])
+
         caption_value = st.text_area(
             "Edit caption Facebook Reels",
-            value=clip.get("caption", make_reel_caption(index,clip["score"],analysis["name"])),
+            value=clip.get("caption", make_reel_caption(index, clip["score"], analysis["name"])),
             height=120, key=f"caption_{Path(analysis['name']).stem}_{index}"
         )
         st.markdown("**Caption siap disalin**")
@@ -1014,21 +871,17 @@ if analysis:
             use_container_width=True
         ):
             try:
-                with st.spinner("Membuat video Reels 9:16 dengan YOLO tracking..."):
-                    yolo_session = get_yolo_session() if use_yolo else None
-
+                yolo_session = None
+                if use_yolo:
+                    with st.spinner("Memuat model YOLO..."):
+                        yolo_session = get_yolo_session()
+                with st.spinner("Membuat Reels 9:16 dan mengikuti kendaraan..."):
                     render_reel(
-                        analysis["source"],
-                        start,
-                        end,
-                        destination,
-                        watermark=add_watermark,
-                        session=yolo_session,
+                        analysis["source"], start, end, destination,
+                        watermark=add_watermark, session=yolo_session,
                         use_tracking=use_yolo
                     )
-
                 st.success("REELS SELESAI — SIAP DIUNDUH!")
-
             except Exception as error:
                 st.error("Gagal membuat Reels: " + str(error))
 
@@ -1041,19 +894,19 @@ if analysis:
             except Exception:
                 st.warning("Durasi hasil belum dapat diperiksa.")
             st.video(str(destination))
-            # DOWNLOAD REELS MP4
-try:
-    with open(destination, "rb") as video_file:
-        st.download_button(
-            label=f"⬇️ DOWNLOAD REELS {index+1} (MP4)",
-            data=video_file,
-            file_name=destination.name,
-            mime="video/mp4",
-            use_container_width=True,
-            key=f"download_mp4_{destination.stem}"
-        )
-except Exception as error:
-    st.error("Gagal menyiapkan download MP4: " + str(error))
+
+            # Download MP4 setiap Reels
+            try:
+                with open(destination, "rb") as video_file:
+                    st.download_button(
+                        label=f"⬇️ DOWNLOAD REELS {index+1} (MP4)",
+                        data=video_file, file_name=destination.name,
+                        mime="video/mp4", use_container_width=True,
+                        key=f"download_mp4_{destination.stem}"
+                    )
+            except Exception as error:
+                st.error("Gagal menyiapkan download MP4: " + str(error))
+
             st.markdown("##### 🗓️ Jadwalkan Publikasi Facebook")
             st.caption("Zona waktu: WIB – Indonesia")
             schedule_date = st.date_input(
@@ -1061,31 +914,33 @@ except Exception as error:
                 key=f"date_{destination.stem}"
             )
             schedule_clock = st.time_input(
-                "Jam publikasi", value=time(19,0), key=f"time_{destination.stem}"
+                "Jam publikasi", value=time(19, 0), key=f"time_{destination.stem}"
             )
-            scheduled_dt = datetime.combine(schedule_date,schedule_clock).replace(tzinfo=LOCAL_ZONE)
-            st.info("Jadwal: "+scheduled_dt.strftime("%d-%m-%Y, %H:%M WIB"))
-            schedule_key = "scheduled_"+destination.stem
+            scheduled_dt = datetime.combine(schedule_date, schedule_clock).replace(tzinfo=LOCAL_ZONE)
+            st.info("Jadwal: " + scheduled_dt.strftime("%d-%m-%Y, %H:%M WIB"))
+            schedule_key = "scheduled_" + destination.stem
             if st.session_state.get(schedule_key):
                 st.success("✅ REELS SUDAH DIJADWALKAN")
-                st.write("Waktu:",st.session_state[schedule_key])
-            elif st.button(f"🗓️ SETUJUI & JADWALKAN REELS {index+1}",
-                           key=f"schedule_{destination.stem}",use_container_width=True):
+                st.write("Waktu:", st.session_state[schedule_key])
+            elif st.button(
+                f"🗓️ SETUJUI & JADWALKAN REELS {index+1}",
+                key=f"schedule_{destination.stem}", use_container_width=True
+            ):
                 now = datetime.now(LOCAL_ZONE)
-                if scheduled_dt < now+timedelta(minutes=10):
+                if scheduled_dt < now + timedelta(minutes=10):
                     st.error("Jadwal harus minimal 10 menit dari sekarang.")
-                elif scheduled_dt > now+timedelta(days=180):
+                elif scheduled_dt > now + timedelta(days=180):
                     st.error("Jadwal tidak boleh lebih dari 6 bulan.")
                 else:
                     try:
                         with st.spinner("Mengirim Reels dan jadwal ke Facebook..."):
-                            publish_facebook_reel(destination,caption_value,scheduled_dt)
+                            publish_facebook_reel(destination, caption_value, scheduled_dt)
                         st.session_state[schedule_key] = scheduled_dt.strftime("%d-%m-%Y, %H:%M WIB")
                         st.success("JADWAL BERHASIL DIKIRIM KE FACEBOOK!")
                         st.rerun()
                     except Exception as error:
-                        st.error("Gagal menjadwalkan Reels: "+str(error))
+                        st.error("Gagal menjadwalkan Reels: " + str(error))
 
 st.divider()
 st.caption("EXOTIC DRIVE AI | Google Drive | YOLO Vehicle Detection | Free Motion Analysis | Vertical 1080 × 1920")
-st.caption("Catatan: crop video saat ini masih crop tengah. YOLO membantu pemilihan highlight, belum menggerakkan crop mengikuti truk.")
+st.caption("Smart Object Tracking: YOLO membantu mengarahkan crop vertikal mengikuti kendaraan yang terdeteksi. Jika kendaraan tidak terdeteksi, crop kembali ke posisi terakhir/tengah.")
