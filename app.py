@@ -417,28 +417,279 @@ def create_watermark(path):
     image.save(path)
 
 
-def render_reel(source, start, end, destination, watermark=True):
-    duration = max(.1, float(end)-float(start))
+
+def render_reel(
+    source,
+    start,
+    end,
+    destination,
+    watermark=True,
+    session=None,
+    use_tracking=True
+):
+    """
+    Membuat Reels vertikal 9:16 dengan tracking kendaraan YOLO.
+    Deteksi dilakukan berkala, lalu posisi objek dihaluskan
+    dan diikuti selama proses rendering.
+    """
+
+    source = Path(source)
     destination = Path(destination)
-    cmd = ["ffmpeg", "-y", "-nostdin", "-threads", "2", "-filter_threads", "1",
-           "-ss", str(start), "-i", str(source), "-t", str(duration)]
-    vf = ("setpts=PTS-STARTPTS,scale=1080:1920:"
-          "force_original_aspect_ratio=increase:flags=bilinear,"
-          "crop=1080:1920,setsar=1")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+
+    duration = max(0.1, float(end) - float(start))
+
+    if not source.exists():
+        raise RuntimeError("Video sumber tidak ditemukan.")
+
+    cap = cv2.VideoCapture(str(source))
+
+    if not cap.isOpened():
+        raise RuntimeError("Video tidak dapat dibuka.")
+
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+
+    if fps <= 0 or width <= 0 or height <= 0:
+        cap.release()
+        raise RuntimeError("Informasi video tidak valid.")
+
+    start_frame = max(0, int(float(start) * fps))
+    end_frame = max(start_frame + 1, int(float(end) * fps))
+
+    crop_width = min(width, int(height * 9 / 16))
+    crop_height = min(height, int(width * 16 / 9))
+
+    # Posisi objek yang terdeteksi pada beberapa titik waktu.
+    tracking_points = []
+
+    if use_tracking and session is not None:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
+
+        sample_step = max(1, int(fps * 0.5))
+        frame_index = start_frame
+        previous_center = None
+
+        while frame_index < end_frame:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, frame_index)
+            ok, frame = cap.read()
+
+            if not ok:
+                break
+
+            detections = detect_vehicles_yolo(
+                frame,
+                session,
+                confidence=0.30
+            )
+
+            selected = None
+
+            if detections:
+                if previous_center is None:
+                    # Awal tracking: pilih kendaraan dengan area terbesar.
+                    selected = max(
+                        detections,
+                        key=lambda x: (
+                            (x["box"][2] * x["box"][3])
+                            * x["confidence"]
+                        )
+                    )
+                else:
+                    # Frame berikutnya: pilih objek terdekat dari posisi
+                    # sebelumnya, dengan mempertimbangkan ukuran objek.
+                    def tracking_score(item):
+                        cx, cy = item["center"]
+                        px, py = previous_center
+
+                        distance = math.sqrt(
+                            (cx - px) ** 2 + (cy - py) ** 2
+                        )
+
+                        area = item["box"][2] * item["box"][3]
+
+                        return distance - min(area / 1000, 100)
+
+                    selected = min(detections, key=tracking_score)
+
+            if selected:
+                center = selected["center"]
+                previous_center = (
+                    float(center[0]),
+                    float(center[1])
+                )
+
+            if previous_center is not None:
+                tracking_points.append((
+                    float(frame_index),
+                    previous_center[0],
+                    previous_center[1]
+                ))
+
+            frame_index += sample_step
+
+    cap.release()
+
+    # Membuat video sementara tanpa audio.
+    temp_video = WORK / (
+        destination.stem + "_tracking_temp.mp4"
+    )
+
+    cap = cv2.VideoCapture(str(source))
+    cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
+
+    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+
+    writer = cv2.VideoWriter(
+        str(temp_video),
+        fourcc,
+        fps,
+        (1080, 1920)
+    )
+
+    if not writer.isOpened():
+        cap.release()
+        raise RuntimeError("Gagal membuat video sementara.")
+
+    # Pusat crop awal.
+    center_x = width / 2
+    center_y = height / 2
+
+    point_index = 0
+    frame_index = start_frame
+    last_x, last_y = center_x, center_y
+
+    try:
+        while frame_index < end_frame:
+            ok, frame = cap.read()
+
+            if not ok:
+                break
+
+            # Interpolasi posisi objek di antara titik deteksi.
+            if tracking_points:
+                while (
+                    point_index + 1 < len(tracking_points)
+                    and tracking_points[point_index + 1][0] < frame_index
+                ):
+                    point_index += 1
+
+                p1 = tracking_points[point_index]
+
+                if point_index + 1 < len(tracking_points):
+                    p2 = tracking_points[point_index + 1]
+
+                    if p2[0] > p1[0]:
+                        ratio = (
+                            (frame_index - p1[0])
+                            / (p2[0] - p1[0])
+                        )
+                        ratio = max(0.0, min(1.0, ratio))
+
+                        target_x = p1[1] + (
+                            p2[1] - p1[1]
+                        ) * ratio
+
+                        target_y = p1[2] + (
+                            p2[2] - p1[2]
+                        ) * ratio
+                    else:
+                        target_x, target_y = p1[1], p1[2]
+                else:
+                    target_x, target_y = p1[1], p1[2]
+
+                # Smoothing supaya kamera virtual tidak bergerak mendadak.
+                last_x = last_x * 0.80 + target_x * 0.20
+                last_y = last_y * 0.80 + target_y * 0.20
+
+            else:
+                last_x, last_y = center_x, center_y
+
+            # Hitung area crop 9:16.
+            if width / height > 9 / 16:
+                cw = crop_width
+                ch = height
+            else:
+                cw = width
+                ch = crop_height
+
+            x1 = int(last_x - cw / 2)
+            y1 = int(last_y - ch / 2)
+
+            x1 = max(0, min(width - cw, x1))
+            y1 = max(0, min(height - ch, y1))
+
+            cropped = frame[
+                y1:y1 + ch,
+                x1:x1 + cw
+            ]
+
+            output_frame = cv2.resize(
+                cropped,
+                (1080, 1920),
+                interpolation=cv2.INTER_LINEAR
+            )
+
+            writer.write(output_frame)
+            frame_index += 1
+
+    finally:
+        cap.release()
+        writer.release()
+
+    if not temp_video.exists() or temp_video.stat().st_size == 0:
+        raise RuntimeError("Video hasil tracking kosong.")
+
+    # Gabungkan video hasil crop dengan audio asli.
+    cmd = [
+        "ffmpeg", "-y", "-nostdin",
+        "-threads", "2",
+        "-i", str(temp_video),
+        "-ss", str(start),
+        "-i", str(source),
+        "-t", str(duration),
+        "-map", "0:v:0",
+        "-map", "1:a?",
+    ]
+
     if watermark:
-        wm = WORK/"watermark.png"
+        wm = WORK / "watermark.png"
+
         if not wm.exists():
             create_watermark(wm)
-        cmd += ["-i", str(wm), "-filter_complex",
-                f"[0:v]{vf}[v];[v][1:v]overlay=40:40[vout]",
-                "-map", "[vout]", "-map", "0:a?"]
-    else:
-        cmd += ["-vf", vf, "-map", "0:v:0", "-map", "0:a?"]
-    cmd += ["-af", "asetpts=PTS-STARTPTS", "-c:v", "libx264",
-            "-preset", "ultrafast", "-crf", "23", "-threads", "2",
-            "-c:a", "aac", "-b:a", "128k", "-pix_fmt", "yuv420p",
-            "-t", str(duration), "-movflags", "+faststart", str(destination)]
-    run_command(cmd)
+
+        cmd += [
+            "-i", str(wm),
+            "-filter_complex",
+            "[0:v][2:v]overlay=40:40[vout]",
+            "-map", "[vout]",
+            "-map", "1:a?",
+        ]
+
+    cmd += [
+        "-c:v", "libx264",
+        "-preset", "ultrafast",
+        "-crf", "23",
+        "-threads", "2",
+        "-pix_fmt", "yuv420p",
+        "-c:a", "aac",
+        "-b:a", "128k",
+        "-shortest",
+        "-movflags", "+faststart",
+        str(destination)
+    ]
+
+    run_command(cmd, timeout=3600)
+
+    if temp_video.exists():
+        temp_video.unlink()
+
+    if not destination.exists() or destination.stat().st_size == 0:
+        raise RuntimeError("File Reels akhir gagal dibuat.")
+
+    return destination
+
 
 
 # ========================== FACEBOOK ==========================
