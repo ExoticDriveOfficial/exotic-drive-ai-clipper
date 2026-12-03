@@ -419,9 +419,12 @@ def create_watermark(path):
 
 def render_reel(
     source, start, end, destination, watermark=True,
-    session=None, use_tracking=True, detect_every=8
+    session=None, use_tracking=True, detect_every=4
 ):
-    """Render Reels 9:16; YOLO mengarahkan crop mengikuti kendaraan."""
+    """
+    Render vertikal 9:16 dengan tracking kendaraan yang lebih halus.
+    FPS sumber dipertahankan; kualitas akhir ditingkatkan dengan x264 CRF 18.
+    """
     source = Path(source)
     destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -439,12 +442,14 @@ def render_reel(
         cap.release()
         raise RuntimeError("Informasi FPS/resolusi video tidak valid.")
 
-    start_frame = max(0, int(float(start) * fps))
-    end_frame = min(total_frames if total_frames > 0 else start_frame + int(duration*fps),
-                    int((float(start) + duration) * fps))
+    start_frame = max(0, int(round(float(start) * fps)))
+    end_frame = min(
+        total_frames if total_frames > 0 else start_frame + int(round(duration * fps)),
+        int(round((float(start) + duration) * fps))
+    )
     frame_count = max(1, end_frame - start_frame)
 
-    # Crop 9:16 sesuai ukuran sumber. Untuk video landscape, crop bergerak horizontal.
+    # Rasio crop tepat 9:16, tanpa mengubah FPS sumber.
     crop_h = height
     crop_w = int(round(crop_h * 9 / 16))
     if crop_w > width:
@@ -454,47 +459,85 @@ def render_reel(
     crop_h = max(1, min(height, crop_h))
 
     temp_video = WORK / (destination.stem + "_tracking_tmp.mp4")
-    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-    writer = cv2.VideoWriter(str(temp_video), fourcc, fps, (1080, 1920))
+    writer = cv2.VideoWriter(
+        str(temp_video),
+        cv2.VideoWriter_fourcc(*"mp4v"),
+        fps,
+        (1080, 1920)
+    )
     if not writer.isOpened():
         cap.release()
         raise RuntimeError("VideoWriter gagal membuat video sementara.")
 
-    center_x, center_y = width / 2, height / 2
-    last_detection = None
+    center_x, center_y = width / 2.0, height / 2.0
+    desired_x, desired_y = center_x, center_y
+    previous_target = None
     frame_index = 0
     detected_frames = 0
+    detect_step = max(1, int(detect_every))
+
     try:
         cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
+
         while frame_index < frame_count:
             ok, frame = cap.read()
             if not ok:
                 break
 
-            if use_tracking and session is not None and (frame_index % max(1, int(detect_every)) == 0):
+            # YOLO dipanggil lebih sering, tetapi posisi crop bergerak bertahap
+            # pada setiap frame agar tidak melompat.
+            if use_tracking and session is not None and frame_index % detect_step == 0:
                 detections = detect_vehicles_yolo(frame, session, confidence=0.30)
+
                 if detections:
-                    # Prioritaskan objek besar; jika ada posisi sebelumnya, pilih yang terdekat.
                     def object_rank(item):
                         x1, y1, x2, y2 = item["box"]
-                        area = max(1, (x2-x1) * (y2-y1))
-                        cx, cy = item["center"]
-                        distance = abs(cx-center_x) / max(1, width) + abs(cy-center_y) / max(1, height)
-                        return area * (1.0 - min(0.8, distance * 0.5)) * item["confidence"]
+                        area = max(1, (x2 - x1) * (y2 - y1))
+                        tx, ty = item["center"]
+                        if previous_target is None:
+                            distance = (
+                                abs(tx - width / 2) / max(1, width)
+                                + abs(ty - height / 2) / max(1, height)
+                            )
+                        else:
+                            px, py = previous_target
+                            distance = (
+                                abs(tx - px) / max(1, width)
+                                + abs(ty - py) / max(1, height)
+                            )
+                        # Utamakan objek besar dan kesinambungan objek antar-frame.
+                        return area * item["confidence"] / (1.0 + 2.0 * distance)
+
                     target = max(detections, key=object_rank)
                     tx, ty = target["center"]
-                    # EMA agar crop tidak bergetar.
-                    center_x = 0.72 * center_x + 0.28 * tx
-                    center_y = 0.82 * center_y + 0.18 * ty
-                    last_detection = target
+                    previous_target = (float(tx), float(ty))
+
+                    # Target difilter agar perubahan deteksi tidak menggetarkan crop.
+                    desired_x = 0.65 * desired_x + 0.35 * float(tx)
+                    desired_y = 0.72 * desired_y + 0.28 * float(ty)
                     detected_frames += 1
+
+            # Gerakkan crop setiap frame menuju target, bukan hanya saat YOLO
+            # melakukan deteksi. Ini mengurangi efek langkah/staircase.
+            next_x = center_x + (desired_x - center_x) * 0.24
+            next_y = center_y + (desired_y - center_y) * 0.20
+
+            # Batasi kecepatan gerak crop supaya kamera virtual tidak menyentak.
+            max_step_x = max(8.0, crop_w * 0.035)
+            max_step_y = max(8.0, crop_h * 0.035)
+            center_x += max(-max_step_x, min(max_step_x, next_x - center_x))
+            center_y += max(-max_step_y, min(max_step_y, next_y - center_y))
 
             x0 = int(round(center_x - crop_w / 2))
             y0 = int(round(center_y - crop_h / 2))
             x0 = max(0, min(width - crop_w, x0))
             y0 = max(0, min(height - crop_h, y0))
-            cropped = frame[y0:y0+crop_h, x0:x0+crop_w]
-            output_frame = cv2.resize(cropped, (1080, 1920), interpolation=cv2.INTER_AREA)
+
+            cropped = frame[y0:y0 + crop_h, x0:x0 + crop_w]
+            # Lanczos lebih baik untuk pembesaran crop vertikal daripada INTER_AREA.
+            output_frame = cv2.resize(
+                cropped, (1080, 1920), interpolation=cv2.INTER_LANCZOS4
+            )
             writer.write(output_frame)
             frame_index += 1
     finally:
@@ -506,25 +549,39 @@ def render_reel(
             temp_video.unlink()
         raise RuntimeError("Tidak ada frame yang berhasil diproses untuk Reels.")
 
-    # Gabungkan video crop dengan audio asli; map audio hanya satu kali.
+    # Gabungkan audio asli satu kali. Encoding akhir lebih bersih dari versi lama.
     cmd = [
-        "ffmpeg", "-y", "-nostdin", "-threads", "2", "-filter_threads", "1",
-        "-i", str(temp_video), "-ss", str(start), "-t", str(duration), "-i", str(source)
+        "ffmpeg", "-y", "-nostdin",
+        "-threads", "2", "-filter_threads", "1",
+        "-i", str(temp_video),
+        "-ss", str(start), "-t", str(duration), "-i", str(source)
     ]
+
     if watermark:
         wm = WORK / "watermark.png"
         if not wm.exists():
             create_watermark(wm)
-        cmd += ["-i", str(wm), "-filter_complex",
-                "[0:v][2:v]overlay=40:40[vout]", "-map", "[vout]", "-map", "1:a?"]
+        cmd += [
+            "-i", str(wm),
+            "-filter_complex", "[0:v][2:v]overlay=40:40:format=auto[vout]",
+            "-map", "[vout]", "-map", "1:a?"
+        ]
     else:
         cmd += ["-map", "0:v:0", "-map", "1:a?"]
+
     cmd += [
-        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
-        "-threads", "2", "-pix_fmt", "yuv420p", "-c:a", "aac",
-        "-b:a", "128k", "-t", str(duration), "-movflags", "+faststart",
+        "-c:v", "libx264",
+        "-preset", "fast",
+        "-crf", "18",
+        "-threads", "2",
+        "-pix_fmt", "yuv420p",
+        "-fps_mode", "cfr",
+        "-c:a", "aac", "-b:a", "192k",
+        "-t", str(duration),
+        "-movflags", "+faststart",
         str(destination)
     ]
+
     try:
         run_command(cmd, timeout=3600)
     finally:
@@ -533,8 +590,13 @@ def render_reel(
 
     if not destination.exists() or destination.stat().st_size <= 0:
         raise RuntimeError("FFmpeg tidak menghasilkan file Reels.")
-    return {"frames": frame_index, "detected_frames": detected_frames,
-            "tracking_used": bool(use_tracking and session is not None)}
+
+    return {
+        "frames": frame_index,
+        "detected_frames": detected_frames,
+        "tracking_used": bool(use_tracking and session is not None),
+        "fps": round(float(fps), 3)
+    }
 
 
 # ========================== FACEBOOK ==========================
