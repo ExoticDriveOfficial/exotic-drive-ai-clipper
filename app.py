@@ -53,46 +53,6 @@ MODEL_URL = (
     "resolve/main/yolov8n.onnx"
 )
 
-
-
-def get_drive():
-
-    if "google_drive" not in st.secrets:
-        raise RuntimeError(
-            "Google Drive Secrets belum diatur."
-        )
-
-    raw = st.secrets["google_drive"]["token_json"]
-    info = json.loads(raw)
-
-    creds = Credentials.from_authorized_user_info(
-        info,
-        scopes=SCOPES
-    )
-
-    if creds.expired and creds.refresh_token:
-        try:
-            creds.refresh(Request())
-        except Exception as error:
-            raise RuntimeError(
-                "Refresh Token Google Drive gagal. "
-                "Periksa kembali OAuth Client dan token.json."
-            ) from error
-
-    if not creds.valid:
-        raise RuntimeError(
-            "Token Google Drive tidak valid."
-        )
-
-    service = build(
-        "drive",
-        "v3",
-        credentials=creds,
-        cache_discovery=False
-    )
-
-    return service, creds
-
 # =====================================================
 # GOOGLE DRIVE CONNECTION
 # =====================================================
@@ -138,6 +98,40 @@ def get_drive():
 
     return service, creds
 
+
+def get_folder(service):
+
+    folder_name = "EXOTIC DRIVE AI UPLOADS"
+
+    query = (
+        "name = '" + folder_name + "' "
+        "and mimeType = 'application/vnd.google-apps.folder' "
+        "and trashed = false"
+    )
+
+    results = service.files().list(
+        q=query,
+        spaces="drive",
+        fields="files(id, name)",
+        pageSize=10
+    ).execute()
+
+    folders = results.get("files", [])
+
+    if folders:
+        return folders[0]["id"]
+
+    folder_metadata = {
+        "name": folder_name,
+        "mimeType": "application/vnd.google-apps.folder"
+    }
+
+    folder = service.files().create(
+        body=folder_metadata,
+        fields="id"
+    ).execute()
+
+    return folder["id"]
 
 # =====================================================
 # FACEBOOK PAGE CONNECTION & REELS PUBLISHING
